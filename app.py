@@ -1138,6 +1138,59 @@ button[kind="primaryFormSubmit"]:hover,
   background: transparent !important;
   font-size: 14px !important;
 }
+/* 新版 Streamlit 的 chat/select 是 React Aria 组件，不认 data-baseweb，
+   且会跟随用户开关的深色主题变黑；这里统一强制成暖浅色。 */
+[data-testid="stChatInput"] > div {
+  background-color: #FFFFFF !important;
+}
+[data-testid="stChatInput"] textarea::placeholder {
+  color: #9CA3AF !important;
+}
+[data-testid="stChatInputSubmitButton"] {
+  background: #E7F7F0 !important;
+  color: #059669 !important;
+}
+[data-testid="stChatInputSubmitButton"]:hover:not(:disabled) {
+  background: #D3F2E4 !important;
+}
+[data-testid="stChatInputSubmitButton"]:disabled {
+  opacity: 0.55;
+}
+[data-testid="stSelectbox"] [role="group"] {
+  background-color: #FFFFFF !important;
+  border: 1px solid var(--fm-line-2) !important;
+  border-radius: 12px !important;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+[data-testid="stSelectbox"] [role="group"]:focus-within {
+  border-color: #6EE7B7 !important;
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.14) !important;
+}
+[data-testid="stSelectbox"] input[role="combobox"] {
+  color: var(--fm-text) !important;
+}
+[data-testid="stSelectbox"] input[role="combobox"]::placeholder {
+  color: #9CA3AF !important;
+}
+[data-testid="stSelectbox"] button {
+  color: #6B7280 !important;
+  background: transparent !important;
+}
+[data-testid="stSelectboxVirtualDropdown"] {
+  background: #FFFFFF !important;
+  border: 1px solid var(--fm-line) !important;
+  border-radius: 12px !important;
+  box-shadow: var(--fm-shadow) !important;
+}
+[data-testid="stSelectboxVirtualDropdown"] [role="option"] {
+  color: var(--fm-text) !important;
+}
+[data-testid="stSelectboxVirtualDropdown"] [role="option"]:hover,
+[data-testid="stSelectboxVirtualDropdown"] [role="option"][data-focused],
+[data-testid="stSelectboxVirtualDropdown"] [role="option"][data-selected] {
+  background: var(--fm-mint-2) !important;
+  color: #047857 !important;
+}
 
 /* ---- expander ---- */
 [data-testid="stExpander"] details {
