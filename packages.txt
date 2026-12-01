@@ -1,3 +1,4 @@
 libegl1
 libgl1
+libgles2
 fonts-noto-cjk
