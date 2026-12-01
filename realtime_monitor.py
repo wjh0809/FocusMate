@@ -1,18 +1,17 @@
-"""后台实时摄像头监测：连续推理 → 专注度 → 走神/发呆区间 → 会话时间线。
+"""实时专注监测：浏览器画面逐帧输入 → 专注度 → 走神/发呆区间 → 会话时间线。
 
 设计说明：
-- 使用本机摄像头（OpenCV VideoCapture），
-  因此不需要每次点击拍照，页面刷新也不会中断录制。
-- 5 FPS 采样，每 2 秒聚合一个时间线段；走神/发呆/困倦事件按真实起止
-  时间单独记录，用于绘制彩色区间。
+- 画面由浏览器经 streamlit-webrtc 采集（见 webrtc_streaming.py），后端不再
+  打开任何摄像头设备，因此云端部署也能用；服务器只做 MediaPipe 推理。
+- 每帧先经 focus_detector.analyze() 得到视觉指标，再由本模块折算专注度、
+  聚合 2 秒时间线段，并把走神/发呆/困倦事件记录为彩色区间。
 - 走神必须由检测器给出“持续证据”（头姿/视线偏离 >=2 秒、离屏 >=1.5 秒），
   分数本身不会把轻度波动升级成走神；发呆需要 >=10 秒的静止注视。
-- 默认不保存视频帧，只在内存中保留最新一帧用于预览、并暂存最近一次
-  走神事件的帧用于取证；会话结束时只持久化数值时间线。
+- 默认不保存视频帧，只在内存中保留最新一帧用于取证；会话结束时只持久化
+  数值时间线。
 """
 from __future__ import annotations
 
-import os
 import threading
 import time
 from collections import Counter
@@ -21,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import cv2
+import numpy as np
 
 import focus_detector
 
@@ -49,6 +49,28 @@ _LEVEL_EDGE = {
     "离屏": (130, 130, 130),
     "校准中": (200, 160, 60),
 }
+_ALERT_TEXT = {
+    "走神": "走神了！请回到屏幕",
+    "发呆": "发呆中 · 快回到学习",
+    "困倦": "困倦 · 先休息一下",
+    "离屏": "看不到你 · 请回到镜头前",
+}
+_ALERT_EN = {
+    "走神": "AWAY! BACK TO SCREEN",
+    "发呆": "STARING",
+    "困倦": "DROWSY",
+    "离屏": "NO FACE",
+}
+_FONT_CANDIDATES = (
+    "C:/Windows/Fonts/msyh.ttc",
+    "C:/Windows/Fonts/msyhbd.ttc",
+    "C:/Windows/Fonts/simhei.ttf",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+)
+_font_cache: dict[int, Any] = {}
+_draw_lock = threading.Lock()
 
 
 def _iso_after(started_at: datetime | None, seconds: float) -> str:
@@ -153,7 +175,74 @@ def _encode_jpeg(frame: Any, quality: int = 82) -> bytes | None:
     return buffer.tobytes() if ok else None
 
 
-def _annotate_live(base: Any, elapsed: float, score: int, level: str) -> Any:
+def _get_cjk_font(size: int) -> Any:
+    with _draw_lock:
+        if size in _font_cache:
+            return _font_cache[size]
+        font = None
+        try:
+            from PIL import ImageFont
+
+            for path in _FONT_CANDIDATES:
+                if Path(path).exists():
+                    try:
+                        font = ImageFont.truetype(path, size)
+                        break
+                    except Exception:
+                        continue
+        except Exception:
+            font = None
+        _font_cache[size] = font
+        return font
+
+
+def _draw_alert(frame: Any, level: str) -> Any:
+    """在画面顶部画出红色警示文字（中文用 PIL，无字体时回退英文）。"""
+    text = _ALERT_TEXT.get(level)
+    if not text:
+        return frame
+    height, width = frame.shape[:2]
+    font = _get_cjk_font(max(22, int(height * 0.08)))
+    if font is not None:
+        try:
+            from PIL import Image, ImageDraw
+
+            image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            draw = ImageDraw.Draw(image)
+            left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+            text_w, text_h = right - left, bottom - top
+            x = max(10, (width - text_w) // 2 - left)
+            y = max(int(height * 0.06), 8) - top
+            draw.rectangle(
+                [x + left - 12, y + top - 8, x + right + 12, y + bottom + 8],
+                fill=(0, 0, 0),
+            )
+            draw.text((x, y), text, font=font, fill=(255, 0, 0))
+            return cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+        except Exception:
+            pass
+
+    fallback = _ALERT_EN.get(level, level)
+    scale = max(0.8, width / 640.0)
+    thickness = max(2, int(round(scale * 2)))
+    (text_w, text_h), _ = cv2.getTextSize(
+        fallback, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness
+    )
+    x = max(8, (width - text_w) // 2)
+    y = max(text_h + 14, int(height * 0.16))
+    cv2.putText(
+        frame, fallback, (x, y), cv2.FONT_HERSHEY_SIMPLEX,
+        scale, (0, 0, 0), thickness + 3, cv2.LINE_AA,
+    )
+    cv2.putText(
+        frame, fallback, (x, y), cv2.FONT_HERSHEY_SIMPLEX,
+        scale, (0, 0, 255), thickness, cv2.LINE_AA,
+    )
+    return frame
+
+
+def annotate_live(base: Any, elapsed: float, score: int, level: str) -> Any:
+    """画边框、录制时间、专注分与走神红字提示，返回新画面。"""
     frame = base.copy()
     height, width = frame.shape[:2]
     edge = _LEVEL_EDGE.get(
@@ -176,10 +265,12 @@ def _annotate_live(base: Any, elapsed: float, score: int, level: str) -> Any:
             frame, focus, (12, height - 14), cv2.FONT_HERSHEY_SIMPLEX,
             0.62, ink, thickness, cv2.LINE_AA
         )
-    return frame
+    return _draw_alert(frame, level)
 
 
 class LiveMonitor:
+    """帧驱动的时间线聚合器：begin() → ingest()* → finish()。"""
+
     def __init__(
         self,
         *,
@@ -189,9 +280,6 @@ class LiveMonitor:
         self.segment_seconds = max(0.5, float(segment_seconds))
         self.target_fps = max(1.0, min(15.0, float(target_fps)))
         self._lock = threading.RLock()
-        self._stop_event = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._cap: cv2.VideoCapture | None = None
         self._running = False
         self._error: str | None = None
         self._started_at: datetime | None = None
@@ -199,9 +287,6 @@ class LiveMonitor:
         self._start_mono = 0.0
         self._end_mono = 0.0
         self._source = ""
-        self._source_value: str | int | None = None
-        self._mirror = True
-        self._latest_jpeg: bytes | None = None
         self._latest_raw_jpeg: bytes | None = None
         self._latest_debug: dict[str, Any] = {}
         self._latest_score = 0
@@ -230,160 +315,74 @@ class LiveMonitor:
         with self._lock:
             return self._running
 
-    # ------------------------------------------------------------------
-    def start(
-        self,
-        camera_index: int = 0,
-        *,
-        source: str | int | None = None,
-        mirror: bool = True,
+    def begin(
+        self, *, source: str = "浏览器摄像头", mirror: bool = True
     ) -> tuple[bool, str]:
+        """WebRTC 画面开始播放时调用：重置检测器与时间线。"""
         with self._lock:
             if self._running:
                 return False, "实时监测已在运行"
-            if self._thread is not None and self._thread.is_alive():
-                return False, "上一段监测正在结束，请稍后重试"
-
         try:
             focus_detector.ensure_ready()
         except Exception as exc:
             return False, f"视觉检测器未就绪：{exc}"
-
-        if source is None:
-            source = os.environ.get("FOCUSMATE_CAMERA_SOURCE") or camera_index
-        cap, source_desc, detail = self._open_capture(source)
-        if cap is None:
-            return False, detail or f"无法打开{source_desc}。请检查摄像头是否被其他程序占用，或换一个摄像头编号。"
-
         focus_detector.reset_monitor()
         with self._lock:
             self._reset_state_locked()
-            self._cap = cap
-            self._source = source_desc
-            self._source_value = source
-            self._mirror = bool(mirror)
+            self._source = f"{source}{'（镜像）' if mirror else ''}"
             self._started_at = datetime.now()
             self._start_mono = time.monotonic()
             self._last_sample_mono = self._start_mono
             self._running = True
-            self._thread = threading.Thread(
-                target=self._loop, name="focus-live-monitor", daemon=True
-            )
-            self._thread.start()
-        return True, source_desc
+        return True, self._source
 
-    @staticmethod
-    def _probe_capture(cap: cv2.VideoCapture, attempts: int = 10) -> tuple[str, float]:
-        """读取几帧做体检：区分正常、全黑、纯色占位（设备无真实图像）。"""
-        best = 0.0
-        saw_gray = False
-        for _ in range(attempts):
-            try:
-                ok, frame = cap.read()
-            except Exception:
-                ok, frame = False, None
-            if ok and frame is not None and getattr(frame, "size", 0):
-                mean = float(frame.mean())
-                best = max(best, mean)
-                if float(frame.std()) >= 1.5:
-                    if mean >= 2.0:
-                        return "ok", mean
-                elif mean >= 2.0:
-                    saw_gray = True
-            time.sleep(0.05)
-        return ("gray" if saw_gray else "black"), best
-
-    @staticmethod
-    def _open_capture(source: str | int) -> tuple[cv2.VideoCapture | None, str, str]:
-        if isinstance(source, str) and not source.strip().isdigit():
-            path = Path(source).expanduser()
-            desc = f"视频源 {path.name}"
-            cap = cv2.VideoCapture(str(path))
-            if not cap.isOpened():
-                cap.release()
-                return None, desc, f"无法打开{desc}，请确认文件存在且格式受支持。"
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-            return cap, desc, ""
-
-        index = int(source)
-        desc = f"摄像头 #{index}"
-        if os.name == "nt":
-            backends = (
-                ("DirectShow", cv2.CAP_DSHOW),
-                ("Media Foundation", cv2.CAP_MSMF),
-                ("默认后端", cv2.CAP_ANY),
-            )
-        else:
-            backends = (("默认后端", cv2.CAP_ANY),)
-
-        attempts: list[str] = []
-        for label, backend in backends:
-            cap = cv2.VideoCapture(index, backend)
-            if not cap.isOpened():
-                cap.release()
-                attempts.append(f"{label} 打不开")
-                continue
-            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-            try:
-                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            except Exception:
-                pass
-            valid, brightness = LiveMonitor._probe_capture(cap)
-            if valid == "ok":
-                return cap, f"{desc}（{label}）", ""
-            cap.release()
-            if valid == "gray":
-                attempts.append(
-                    f"{label} 仅返回纯色占位画面（无摄像头图像，亮度 {brightness:.0f}）"
-                )
+    def ingest(
+        self,
+        frame: Any,
+        debug: dict[str, Any],
+        away: bool,
+    ) -> tuple[float, int, str] | None:
+        """输入一帧检测结果，返回 (已录制秒数, 平滑分, 判定状态)。"""
+        if frame is None or getattr(frame, "size", 0) == 0:
+            return None
+        raw_jpeg = _encode_jpeg(frame, 80)
+        now = time.monotonic()
+        with self._lock:
+            if not self._running:
+                return None
+            elapsed = max(0.0, now - self._start_mono)
+            score, signal_level = focus_score(debug)
+            if self._score_ema is None:
+                self._score_ema = float(score)
             else:
-                attempts.append(f"{label} 仅返回全黑画面（亮度 {brightness:.1f}）")
+                self._score_ema += 0.3 * (score - self._score_ema)
+            smooth_score = int(round(self._score_ema))
+            if signal_level:
+                level = signal_level
+            else:
+                level = level_for_score(smooth_score, self._latest_level)
+            self._record_locked(
+                now, elapsed, debug, smooth_score, level, raw_jpeg
+            )
+            self._latest_debug = dict(debug)
+            self._latest_score = smooth_score
+            self._latest_level = level
+            self._latest_away = bool(away)
+            self._latest_at = _iso_after(self._started_at, elapsed)
+            self._latest_raw_jpeg = raw_jpeg
+            self._frame_count += 1
+            self._error = None
+            return elapsed, smooth_score, level
 
-        detail = (
-            f"无法从{desc}获取有效画面：{'；'.join(attempts)}。"
-            "请依次检查：① 笔记本摄像头物理挡板是否打开，联想机型可留意相机开关键/热键；"
-            "② Windows 设置 → 隐私和安全性 → 相机，允许桌面应用访问；"
-            "③ 关闭会议软件、相机 App 等占用摄像头的程序；"
-            "④ 在设备管理器里禁用再启用摄像头，或重启电脑后再试；⑤ 换一个摄像头编号。"
-        )
-        return None, desc, detail
-
-    def _reconnect_capture(self) -> None:
-        """读取连续失败时释放并重开摄像头；成功则接着录，失败只记录错误、下次再试。"""
-        with self._lock:
-            old = self._cap
-            source = self._source_value
-            if source is None:
-                return
-        if old is not None:
-            try:
-                old.release()
-            except Exception:
-                pass
-        cap, _desc, detail = LiveMonitor._open_capture(source)
-        with self._lock:
-            if cap is not None and self._running:
-                self._cap = cap
-                self._error = "摄像头已自动重连，继续监测…"
-                return
-        if cap is not None:
-            try:
-                cap.release()
-            except Exception:
-                pass
+    def note_error(self, message: str) -> None:
         with self._lock:
             if self._running:
-                self._error = f"摄像头断流，自动重连失败（稍后继续重试）：{detail[:120]}"
+                self._error = message[:200]
 
     def _reset_state_locked(self) -> None:
-        self._stop_event.clear()
         self._error = None
         self._ended_at = None
         self._end_mono = 0.0
-        self._latest_jpeg = None
         self._latest_raw_jpeg = None
         self._latest_debug = {}
         self._latest_score = 0
@@ -405,113 +404,6 @@ class LiveMonitor:
         self._level_counts = Counter()
         self._score_ema = None
         self._session = None
-
-    # ------------------------------------------------------------------
-    def _loop(self) -> None:
-        read_errors = 0
-        dark_frames = 0
-        flat_frames = 0
-        while not self._stop_event.is_set():
-            with self._lock:
-                if not self._running:
-                    break
-                cap = self._cap
-            if cap is None:
-                break
-
-            loop_start = time.monotonic()
-            try:
-                ok, frame = cap.read()
-            except Exception:
-                ok, frame = False, None
-            if not ok or frame is None or getattr(frame, "size", 0) == 0:
-                read_errors += 1
-                with self._lock:
-                    self._error = (
-                        "摄像头读取中断，正在尝试自动重连…"
-                        if read_errors >= 10
-                        else f"摄像头读取失败，正在重试…（{read_errors}/10）"
-                    )
-                if read_errors >= 10 and read_errors % 10 == 0:
-                    self._reconnect_capture()
-                self._stop_event.wait(0.3)
-                continue
-            read_errors = 0
-            frame_mean = float(frame.mean())
-            # 驱动异常/隐私开关关闭时，设备会给出恒定纯色占位帧（方差≈0）。
-            frame_flat = float(frame[::4, ::4].std()) < 1.5
-            usable_frame = frame_mean >= 2.0 and not frame_flat
-            if usable_frame:
-                dark_frames = 0
-                flat_frames = 0
-            elif frame_flat:
-                flat_frames += 1
-                dark_frames = 0
-                if flat_frames >= 20:
-                    with self._lock:
-                        self._error = (
-                            "摄像头只返回纯色占位画面（没有真实图像）：请检查镜头挡板、"
-                            "相机隐私开关/热键，或到设备管理器禁用再启用摄像头后重新开始。"
-                        )
-            else:
-                dark_frames += 1
-                flat_frames = 0
-                if dark_frames >= 20:
-                    with self._lock:
-                        self._error = (
-                            "摄像头画面持续全黑：请检查镜头挡板、Windows 相机权限，"
-                            "关闭其他占用摄像头的程序后重新开始。"
-                        )
-
-            if self._mirror:
-                frame = cv2.flip(frame, 1)
-            raw_jpeg = _encode_jpeg(frame, 80)
-
-            try:
-                away, debug, overlay = focus_detector.analyze(frame)
-            except Exception as exc:
-                with self._lock:
-                    self._error = f"视觉推理失败：{exc}"
-                self._stop_event.wait(0.3)
-                continue
-
-            now = time.monotonic()
-            with self._lock:
-                if not self._running:
-                    break
-                elapsed = max(0.0, now - self._start_mono)
-                score, signal_level = focus_score(debug)
-                if self._score_ema is None:
-                    self._score_ema = float(score)
-                else:
-                    self._score_ema += 0.3 * (score - self._score_ema)
-                smooth_score = int(round(self._score_ema))
-                if signal_level:
-                    level = signal_level
-                else:
-                    level = level_for_score(smooth_score, self._latest_level)
-                self._record_locked(
-                    now, elapsed, debug, smooth_score, level, raw_jpeg
-                )
-                self._latest_debug = dict(debug)
-                self._latest_score = smooth_score
-                self._latest_level = level
-                self._latest_away = bool(away)
-                self._latest_at = _iso_after(self._started_at, elapsed)
-                self._latest_raw_jpeg = raw_jpeg
-                self._frame_count += 1
-                if usable_frame:
-                    self._error = None
-
-            base = overlay if overlay is not None else frame
-            jpeg = _encode_jpeg(_annotate_live(base, elapsed, smooth_score, level))
-            with self._lock:
-                if jpeg:
-                    self._latest_jpeg = jpeg
-
-            delay = (1.0 / self.target_fps) - (time.monotonic() - loop_start)
-            if delay > 0:
-                self._stop_event.wait(delay)
 
     # ------------------------------------------------------------------
     def _new_bucket(self, start: float) -> dict[str, Any]:
@@ -737,7 +629,6 @@ class LiveMonitor:
                     "events": [],
                     "stats": self._stats_locked(0.0, []),
                     "error": self._error,
-                    "frame": None,
                     "raw": None,
                     "last_event": None,
                     "score": 0,
@@ -769,7 +660,6 @@ class LiveMonitor:
                 "events": events,
                 "stats": self._stats_locked(duration, events),
                 "error": self._error,
-                "frame": self._latest_jpeg,
                 "raw": self._latest_raw_jpeg,
                 "last_event": self._last_event,
                 "score": self._latest_score,
@@ -781,29 +671,14 @@ class LiveMonitor:
                 "frames": self._frame_count,
             }
 
-    def stop(self, timeout: float = 5.0) -> dict[str, Any] | None:
+    def finish(self) -> dict[str, Any] | None:
+        """结束当前会话并返回可持久化的时间线数据。"""
         with self._lock:
             if not self._running:
                 return None
             self._end_mono = time.monotonic()
             self._ended_at = datetime.now()
             self._running = False
-            self._stop_event.set()
-            thread = self._thread
-            cap = self._cap
-            self._cap = None
-
-        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
-            thread.join(timeout)
-        if cap is not None:
-            try:
-                cap.release()
-            except Exception:
-                pass
-
-        with self._lock:
-            self._thread = None
-            self._stop_event.clear()
             self._finalize_locked()
             return self._session
 
@@ -834,16 +709,13 @@ class LiveMonitor:
             "stats": self._stats_locked(duration, events),
         }
 
-    def close(self) -> None:
-        self.stop()
-
 
 MONITOR = LiveMonitor()
 
 
 def stop_if_running() -> dict[str, Any] | None:
     """导航离开实时页时调用：结束当前会话并落盘。"""
-    session = MONITOR.stop()
+    session = MONITOR.finish()
     if not session:
         return None
     from utils.storage import add_focus_session

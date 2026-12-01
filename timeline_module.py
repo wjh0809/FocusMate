@@ -648,20 +648,8 @@ def render_live_panel(snap: dict[str, Any]) -> None:
         cols[2].metric("走神次数", int(stats.get("distraction_count", 0)))
         cols[3].metric("发呆次数", int(stats.get("stare_count", 0)))
 
-    left, right = st.columns([1.08, 1])
-    with left:
-        section_label("LIVE FEED / 实时画面")
-        if snap.get("frame"):
-            st.image(
-                snap["frame"],
-                caption="绿点=面部网格；红圈=虹膜；红点=瞳孔暗像素质心。",
-                width="stretch",
-            )
-        else:
-            st.info("摄像头启动中，等待第一帧…")
-    with right:
-        section_label("VERDICT / 判定结论")
-        render_verdict(snap)
+    section_label("VERDICT / 判定结论")
+    render_verdict(snap)
 
     if snap.get("error"):
         st.error(snap["error"])

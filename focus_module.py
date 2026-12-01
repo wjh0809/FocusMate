@@ -13,9 +13,10 @@ import streamlit as st
 
 import focus_detector
 import timeline_module
+import webrtc_streaming
 from config import AUDIO_SECONDS, NAV_FEYNMAN
 from realtime_monitor import MONITOR, TARGET_FPS
-from utils.audio import AudioError, record_wav
+from utils.audio import AudioError, normalize_wav
 from utils.icons import FOCUS as ICON_FOCUS
 from utils.llm_client import LLMError, has_key, stream_vision, transcribe_audio
 from utils.storage import (
@@ -127,7 +128,7 @@ def _metrics_summary(debug: dict) -> str:
 def _run_evidence(
     frame_bytes: bytes,
     debug: dict | None,
-    record_audio: bool,
+    audio_bytes: bytes | None,
     kind: str,
     source_note: str,
 ) -> dict | None:
@@ -137,7 +138,7 @@ def _run_evidence(
     metrics = _metrics_summary(debug or {})
 
     status = st.status(
-        f"「{kind}」取证 · 截屏" + (" + 录音" if record_audio else "") + " + Qwen-VL 分析",
+        f"「{kind}」取证 · 截屏" + (" + 录音" if audio_bytes else "") + " + Qwen-VL 分析",
         expanded=True,
     )
     with status:
@@ -147,18 +148,10 @@ def _run_evidence(
             st.write("屏幕截图不可用，改用实时摄像头画面作为证据。")
             screenshot = frame_bytes
 
-        if record_audio:
-            st.write(f"② 录制 {AUDIO_SECONDS} 秒麦克风音频 …")
-            progress = st.progress(0.0, text=f"录音中 0/{AUDIO_SECONDS}s")
+        if audio_bytes:
+            st.write("② 整理浏览器录音并转写 …")
             try:
-                wav = record_wav(
-                    seconds=AUDIO_SECONDS,
-                    on_progress=lambda value: progress.progress(
-                        value,
-                        text=f"录音中 {int(value * AUDIO_SECONDS)}/{AUDIO_SECONDS}s",
-                    ),
-                )
-                progress.progress(1.0, text="录音完成")
+                wav = normalize_wav(audio_bytes)
                 st.write("③ 用 Qwen-Omni 转写课堂录音 …")
                 try:
                     transcript = transcribe_audio(wav)
@@ -327,13 +320,12 @@ def _render_evidence_panel(snap: dict[str, Any]) -> None:
         help="走神或发呆事件结束、且持续 ≥4 秒时，自动用事件画面 + 屏幕截图生成盲区报告；每个事件只取证一次。",
         key="live_auto_evidence",
     )
-    record_audio = right.toggle(
-        f"手动取证时录 {AUDIO_SECONDS} 秒音频",
-        value=False,
-        disabled=not qwen_ready,
-        help="自动取证不录音，避免打断监测；手动取证可选择录音，失败时自动降级为仅截图。",
-        key="live_evidence_audio",
+    right.caption(
+        "手动取证前可在视频下方先录一段课堂音频（建议 "
+        f"{AUDIO_SECONDS}~15 秒），录音由浏览器麦克风采集，云服务器没有声卡也能用。"
     )
+    audio_file = st.session_state.get("live_evidence_audio")
+    audio_bytes = audio_file.getvalue() if audio_file else None
 
     raw = snap.get("raw")
     level = str(snap.get("level", ""))
@@ -346,7 +338,7 @@ def _render_evidence_panel(snap: dict[str, Any]) -> None:
         key="live_manual_evidence",
     ):
         result = _run_evidence(
-            raw, snap.get("debug", {}), record_audio, kind, "当前实时画面"
+            raw, snap.get("debug", {}), audio_bytes, kind, "当前实时画面"
         )
         if result:
             st.session_state["live_last_evidence"] = result
@@ -369,7 +361,7 @@ def _render_evidence_panel(snap: dict[str, Any]) -> None:
             result = _run_evidence(
                 frame,
                 last_event.get("debug", {}) or snap.get("debug", {}),
-                False,
+                None,
                 event_kind,
                 "事件画面",
             )
@@ -432,9 +424,11 @@ def _algorithm_notes() -> None:
    视为“眼神发直、屏幕内容不再被加工”。阅读时的频繁眼跳会不断打断计时。
 4. **困倦 = 闭眼时长**：连续闭眼 **≥0.5 秒**（微睡眠）或 PERCLOS ≥30%；
    普通眨眼约 50–500 ms，不会触发。半闭眼需持续 0.8 秒才升级为疲劳。
-5. 摄像头约 **{TARGET_FPS:.0f} FPS**、640×480，虹膜视线只能做粗粒度判断；
-   强反光、眼镜、眼妆、低分辨率会导致视线不可用，此时主要依赖头姿与眼睑。
-6. 取证使用实时监测的最新一帧 + 屏幕截图；**视频帧只在本机内存预览，不保存**。
+5. 浏览器画面约 **{TARGET_FPS:.0f} FPS** 采样做推理、640×480 请求分辨率，
+   虹膜视线只能做粗粒度判断；强反光、眼镜、眼妆、低分辨率会导致视线不可用，
+   此时主要依赖头姿与眼睑。
+6. 画面由访问网页的浏览器经 WebRTC 送到运行 Streamlit 的服务器做推理，
+   **视频帧只在内存中转、不保存**；取证使用最新一帧 + 屏幕截图。
    调用 Qwen 时截图/录音转写会发送到阿里云百炼，文本发送到 DeepSeek。
             """
         )
@@ -453,8 +447,8 @@ def _algorithm_notes() -> None:
             """
         )
         st.caption(
-            "注意：这是桌面端本地应用，摄像头由运行 Streamlit 的这台电脑读取；"
-            "若部署到远程服务器，读取的会是服务器摄像头，而不是访客的浏览器摄像头。"
+            "摄像头由访问网页的浏览器授权并采集（streamlit-webrtc），画面只用于服务器端"
+            "推理，不保存视频；因此项目部署到云端（没有物理摄像头）也能正常使用。"
         )
         st.caption(
             "本项目只做学习状态提示，不构成医学诊断。走神/发呆判定是启发式，"
@@ -462,16 +456,25 @@ def _algorithm_notes() -> None:
         )
 
 
+def _save_session(session: dict[str, Any]) -> None:
+    try:
+        saved = add_focus_session(session)
+        st.session_state["live_history_id"] = saved.get("id")
+        flash(f"已保存 {_clock(session.get('duration', 0))} 的专注时间线")
+    except Exception as exc:
+        st.error(f"时间线保存失败：{exc}")
+
+
 def render() -> None:
     page_header(
         ICON_FOCUS,
         "专注防线",
-        "本机摄像头连续监测：走神、发呆、困倦自动整理成时间线，并对走神画面一键取证。",
+        "浏览器摄像头持续监测：走神、发呆、困倦自动整理成时间线，并对走神画面一键取证。",
         "MODULE 01 / FOCUS GUARD",
         meta=" ".join(
             [
-                chip("本机摄像头", "ok"),
-                chip(f"约 {TARGET_FPS:.0f} FPS 连续推理", "ok"),
+                chip("浏览器摄像头 · WebRTC", "ok"),
+                chip(f"约 {TARGET_FPS:.0f} FPS 推理", "ok"),
                 chip("偏离持续 2 秒才算走神", "ok"),
                 chip("静止注视 10 秒判发呆", "ok"),
                 chip("不保存视频帧", "ok"),
@@ -494,67 +497,73 @@ def render() -> None:
                 "指向可访问的模型下载地址后重启应用。"
             )
         st.code("python scripts/download_model.py", language="bash")
+        timeline_module.render_idle_overview()
+        timeline_module.render_history()
+        _render_blind_history()
+        return
 
-    running = MONITOR.running
+    section_label("LIVE CAMERA / 浏览器摄像头")
+    suppress = bool(st.session_state.get("live_suppress"))
+    autostart = bool(st.session_state.pop("live_autostart", False))
+    desired = True if autostart else (False if suppress else None)
+    playing = webrtc_streaming.render_stream(desired)
+    was_playing = bool(st.session_state.get("live_was_playing"))
+    st.session_state["live_was_playing"] = playing
 
-    if running:
+    if playing and not MONITOR.running and not suppress:
+        ok, message = MONITOR.begin()
+        if ok:
+            flash(f"实时监测已启动 · {message}")
+        else:
+            st.error(message)
+    elif was_playing and not playing and MONITOR.running and not suppress:
+        session = MONITOR.finish()
+        if session:
+            _save_session(session)
+
+    if MONITOR.running:
         info_col, stop_col = st.columns([2.2, 1])
         info_col.caption(
-            "正在录制。离开本页会自动结束并保存；走神/发呆事件结束后可按上方设置自动取证。"
+            "正在监测：浏览器画面持续送来做推理。点击视频框的 STOP 或右侧按钮结束，"
+            "离开本页也会自动结束并保存。"
         )
         if stop_col.button(
-            "结束录制并保存",
+            "结束监测并保存",
             width="stretch",
             key="live_stop",
         ):
-            session = MONITOR.stop()
-            if not session:
-                st.warning("没有拿到本次会话数据，可能已经结束。")
-            else:
-                try:
-                    saved = add_focus_session(session)
-                    st.session_state["live_history_id"] = saved["id"]
-                    flash(f"已保存 {_clock(saved.get('duration', 0))} 的专注时间线")
-                except Exception as exc:
-                    st.error(f"时间线保存失败：{exc}")
+            st.session_state["live_suppress"] = True
+            session = MONITOR.finish()
+            if session:
+                _save_session(session)
             st.rerun()
+        with st.expander(":material/mic: 取证录音（可选）", expanded=False):
+            st.caption(
+                "先录音，再点下方「用当前画面取证」。录音只用于本次转写，不保存音频文件。"
+            )
+            st.audio_input(
+                "浏览器录音",
+                sample_rate=16000,
+                key="live_evidence_audio",
+                help="由浏览器麦克风采集，不依赖服务器声卡。",
+            )
         _live_fragment()
     else:
-        left, right = st.columns([1, 1.7])
-        camera_index = left.selectbox(
-            "摄像头编号",
-            options=[0, 1, 2],
-            format_func=lambda idx: f"摄像头 #{idx}",
-            disabled=detector_error is not None,
-            help="笔记本内置摄像头通常是 0；外接摄像头可尝试 1 或 2。",
-            key="live_camera_index",
-        )
-        start_clicked = right.button(
-            "开始实时监测",
-            type="primary",
-            width="stretch",
-            disabled=detector_error is not None,
-            key="live_start",
-        )
-        if start_clicked:
-            ok, message = MONITOR.start(camera_index)
-            if ok:
-                st.session_state.pop("live_start_error", None)
-                flash(f"实时监测已启动 · {message}")
+        if suppress:
+            st.info("监测已结束并保存，时间线可在下方「历史记录」查看。")
+            if st.button("重新开始监测", key="live_restart"):
+                st.session_state.pop("live_suppress", None)
+                st.session_state["live_autostart"] = True
                 st.rerun()
-            else:
-                st.session_state["live_start_error"] = message
-        if st.session_state.get("live_start_error"):
-            st.error(st.session_state["live_start_error"])
-        st.caption(
-            "开始后请正脸面对镜头。实时画面会直接用于走神取证，不再需要手动拍照；"
-            "离开本页会自动结束并保存本次时间线。"
-        )
-        st.caption(
-            "识别不到人脸、画面全黑或只显示纯色占位帧时：先确认摄像头物理挡板已打开，"
-            "并在 Windows「隐私和安全性 → 相机」允许桌面应用访问；关闭相机 App / 会议软件后重试；"
-            "仍失败可在设备管理器禁用再启用摄像头，或重启电脑后再试。"
-        )
+        else:
+            st.caption(
+                "点击视频框里的 START，浏览器会请求摄像头权限；画面经 WebRTC 实时送到"
+                "服务器推理，不再依赖服务器本地摄像头。"
+            )
+            st.caption(
+                "看不到画面或一直黑屏时：确认浏览器地址栏的摄像头权限已允许，"
+                "并关闭占用摄像头的其他网页 / 会议软件；云端部署建议配置 HTTPS。"
+            )
 
         st.markdown('<div class="fm-divider"></div>', unsafe_allow_html=True)
         timeline_module.render_idle_overview()
