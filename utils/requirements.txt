@@ -1,0 +1,12 @@
+streamlit
+streamlit-camera-input-live
+opencv-python-headless
+mediapipe
+numpy
+Pillow
+pyautogui
+sounddevice
+reportlab
+openai
+python-dotenv
+streamlit-autorefresh
