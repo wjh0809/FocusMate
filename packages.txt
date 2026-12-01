@@ -1,4 +1,7 @@
-libegl1
+# Streamlit Cloud 的 Linux 容器默认没有中文字体与图形运行库。
+# 即使 mediapipe 依赖带上了完整版 OpenCV，也能正常 import，不会报 libGL/libGLES 错误。
 libgl1
+libegl1
 libgles2
+libglib2.0-0
 fonts-noto-cjk

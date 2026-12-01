@@ -656,10 +656,16 @@ def render_live_panel(snap: dict[str, Any]) -> None:
     debug = snap.get("debug") or {}
     light = debug.get("light")
     if not debug.get("face") and light is not None and float(light) < 45:
-        st.warning(
-            f"画面偏暗（平均亮度 {float(light):.0f}/255），人脸检测容易失败："
-            "请打开台灯或补充光源，并让正脸更靠近镜头。"
-        )
+        if float(light) < 10:
+            st.warning(
+                "几乎没有收到画面（整帧接近全黑）：摄像头可能未开启、被遮挡，"
+                "或浏览器拒绝了摄像头权限。请在地址栏允许权限后刷新页面重试。"
+            )
+        else:
+            st.warning(
+                f"画面偏暗（平均亮度 {float(light):.0f}/255），人脸检测容易失败："
+                "请打开台灯或补充光源，并让正脸更靠近镜头。"
+            )
     if not snap.get("debug"):
         st.caption(f"当前 {score} 分 · {level} · 判定依据：{snap.get('reason') or '等待画面…'}")
 

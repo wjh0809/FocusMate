@@ -1,8 +1,9 @@
 """实时专注监测：浏览器画面逐帧输入 → 专注度 → 走神/发呆区间 → 会话时间线。
 
 设计说明：
-- 画面由浏览器经 streamlit-webrtc 采集（见 webrtc_streaming.py），后端不再
-  打开任何摄像头设备，因此云端部署也能用；服务器只做 MediaPipe 推理。
+- 画面由浏览器端的 camera-input-live 组件（getUserMedia）按固定间隔以
+  PNG 帧经普通 HTTPS/WebSocket 回传给脚本，不走 WebRTC P2P，跨洋网络
+  也能用；后端不再打开任何摄像头设备，服务器只做 MediaPipe 推理。
 - 每帧先经 focus_detector.analyze() 得到视觉指标，再由本模块折算专注度、
   聚合 2 秒时间线段，并把走神/发呆/困倦事件记录为彩色区间。
 - 走神必须由检测器给出“持续证据”（头姿/视线偏离 >=2 秒、离屏 >=1.5 秒），
@@ -318,7 +319,7 @@ class LiveMonitor:
     def begin(
         self, *, source: str = "浏览器摄像头", mirror: bool = True
     ) -> tuple[bool, str]:
-        """WebRTC 画面开始播放时调用：重置检测器与时间线。"""
+        """开始监测时调用：重置检测器与时间线。"""
         with self._lock:
             if self._running:
                 return False, "实时监测已在运行"

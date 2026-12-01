@@ -4,6 +4,8 @@
     ensure_ready() -> None
     detect_distraction(frame_bgr) -> bool          # True = 走神 / 发呆 / 困倦 / 离屏
     analyze(frame_bgr) -> (bool, dict, overlay)    # 原子地返回判定/指标/标注帧
+        overlay 是已画好绿色关键点、绿色人脸框、虹膜/瞳孔红点的 BGR
+        numpy 数组，可直接交给 st.image 或作为取证画面。
     get_last_debug() -> dict
     get_last_overlay() -> np.ndarray | None        # 带绿点/红点的标注画面
     reset_monitor() -> None                        # 清空会话内的时序统计
@@ -581,6 +583,20 @@ class FocusDetector:
                 cv2.circle(
                     overlay, (x, y), dot_radius, (0, 230, 90), -1, cv2.LINE_AA
                 )
+
+        # 绿色人脸框：取 468 个轮廓点的外接矩形，方便肉眼确认“框住了脸”
+        xs = [int(landmarks[i].x * w) for i in range(min(468, len(landmarks)))]
+        ys = [int(landmarks[i].y * h) for i in range(min(468, len(landmarks)))]
+        if xs and ys:
+            pad = max(6, dot_radius * 2)
+            cv2.rectangle(
+                overlay,
+                (max(0, min(xs) - pad), max(0, min(ys) - pad)),
+                (min(w - 1, max(xs) + pad), min(h - 1, max(ys) + pad)),
+                (0, 230, 90),
+                thickness,
+                cv2.LINE_AA,
+            )
 
         # 眼睛轮廓：亮绿色
         for indices in _EYE_CONTOURS:

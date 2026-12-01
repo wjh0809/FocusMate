@@ -1,6 +1,9 @@
 """专注防线：实时摄像头时间线 + 走神取证 + 历史存档。
 
-不再提供手动拍照入口：实时监测的最新画面就是取证画面。
+摄像头画面由浏览器端的 camera-input-live 组件采集：浏览器授权后按固定
+间隔把 PNG 帧经普通 HTTPS/WebSocket 回传给脚本（不走 WebRTC P2P），云端
+Linux 服务器只做 MediaPipe 推理，再把画好绿点/人脸框的画面用 st.image
+展示。不再提供手动拍照入口：实时监测的最新画面就是取证画面。
 """
 from __future__ import annotations
 
@@ -9,13 +12,21 @@ import io
 from datetime import datetime
 from typing import Any
 
+import cv2
+import numpy as np
 import streamlit as st
+from PIL import Image
+
+try:  # 该组件不同版本的导入路径不同，两种都兼容
+    from streamlit_camera_input_live import camera_input_live
+except ImportError:  # pragma: no cover
+    from camera_input_live import camera_input_live
 
 import focus_detector
+import realtime_monitor
 import timeline_module
-import webrtc_streaming
 from config import AUDIO_SECONDS, NAV_FEYNMAN
-from realtime_monitor import MONITOR, TARGET_FPS
+from realtime_monitor import MONITOR
 from utils.audio import AudioError, normalize_wav
 from utils.icons import FOCUS as ICON_FOCUS
 from utils.llm_client import LLMError, has_key, stream_vision, transcribe_audio
@@ -33,6 +44,9 @@ from utils.ui import (
     pdf_download,
     section_label,
 )
+
+# 浏览器回传帧的间隔：500ms ≈ 2 FPS，跨洋上传与云端推理都留有余量。
+CAMERA_DEBOUNCE_MS = 500
 
 FOCUS_PROMPT = """你是一位具备极高学术素养、精通各学科的金牌AI伴学导师。学生因上课走神，错过了截图上的核心内容。请基于截图和以下录音转写，为其提供补课方案。
 
@@ -373,9 +387,71 @@ def _render_evidence_panel(snap: dict[str, Any]) -> None:
         _render_report(last)
 
 
+def _to_bgr_frame(raw: bytes) -> np.ndarray | None:
+    """浏览器回传的 PNG → 镜像后的 BGR numpy 数组。"""
+    try:
+        image = Image.open(io.BytesIO(raw)).convert("RGB")
+    except Exception:
+        return None
+    array = np.asarray(image)
+    if array.size == 0:
+        return None
+    mirrored = np.ascontiguousarray(array[:, ::-1])
+    return cv2.cvtColor(mirrored, cv2.COLOR_RGB2BGR)
+
+
+def _grab_and_detect(cam_key: str) -> np.ndarray | None:
+    """取浏览器最新一帧 → focus_detector 检测 → 时间线聚合。
+
+    返回画好绿点/人脸框的 RGB 图像（供 st.image 展示）；没有新画面时
+    返回上一次的结果，页面保持最后一帧而不是闪空。
+    """
+    raw_file = camera_input_live(
+        key=cam_key,
+        debounce=CAMERA_DEBOUNCE_MS,
+        width=640,
+        height=480,
+        show_controls=False,
+    )
+    if raw_file is None:
+        return None
+    raw = raw_file.getvalue()
+    digest = hashlib.md5(raw).hexdigest()
+    if digest == st.session_state.get("live_cam_digest"):
+        return st.session_state.get("live_cam_shown")
+    st.session_state["live_cam_digest"] = digest
+
+    frame = _to_bgr_frame(raw)
+    if frame is None:
+        return st.session_state.get("live_cam_shown")
+
+    try:
+        away, debug, overlay = focus_detector.analyze(frame)
+    except Exception as exc:
+        MONITOR.note_error(f"视觉推理失败：{exc}")
+        return st.session_state.get("live_cam_shown")
+
+    result = MONITOR.ingest(frame, debug, away)
+    elapsed, score, level = result if result else (0.0, 0, "")
+    shown_bgr = realtime_monitor.annotate_live(
+        overlay if overlay is not None else frame, elapsed, score, level
+    )
+    shown = cv2.cvtColor(shown_bgr, cv2.COLOR_BGR2RGB)
+    st.session_state["live_cam_shown"] = shown
+    return shown
+
+
 @st.fragment(run_every=1.0)
-def _live_fragment() -> None:
+def _live_fragment(cam_key: str) -> None:
     snap = MONITOR.snapshot()
+    shown = _grab_and_detect(cam_key)
+    if shown is not None:
+        st.image(shown, channels="RGB")
+    elif snap.get("running") and not snap.get("frames"):
+        st.info(
+            "正在等待浏览器摄像头画面：请在浏览器地址栏允许摄像头权限；"
+            "如果之前拒绝了权限，刷新页面后重新允许即可。"
+        )
     timeline_module.render_live_panel(snap)
     if snap.get("running"):
         section_label("SIGNALS / 实时信号")
@@ -424,10 +500,11 @@ def _algorithm_notes() -> None:
    视为“眼神发直、屏幕内容不再被加工”。阅读时的频繁眼跳会不断打断计时。
 4. **困倦 = 闭眼时长**：连续闭眼 **≥0.5 秒**（微睡眠）或 PERCLOS ≥30%；
    普通眨眼约 50–500 ms，不会触发。半闭眼需持续 0.8 秒才升级为疲劳。
-5. 浏览器画面约 **{TARGET_FPS:.0f} FPS** 采样做推理、640×480 请求分辨率，
-   虹膜视线只能做粗粒度判断；强反光、眼镜、眼妆、低分辨率会导致视线不可用，
-   此时主要依赖头姿与眼睑。
-6. 画面由访问网页的浏览器经 WebRTC 送到运行 Streamlit 的服务器做推理，
+5. 浏览器画面每 **{CAMERA_DEBOUNCE_MS} ms**（约 {1000 // CAMERA_DEBOUNCE_MS} FPS）
+   回传一帧做推理，640×480 分辨率；虹膜视线只能做粗粒度判断，强反光、
+   眼镜、眼妆、低分辨率会导致视线不可用，此时主要依赖头姿与眼睑。
+6. 画面由访问网页的浏览器经普通 HTTPS / WebSocket 通道送到运行 Streamlit
+   的服务器做推理（不使用 WebRTC 点对点连接，跨洋网络也能建立），
    **视频帧只在内存中转、不保存**；取证使用最新一帧 + 屏幕截图。
    调用 Qwen 时截图/录音转写会发送到阿里云百炼，文本发送到 DeepSeek。
             """
@@ -447,8 +524,9 @@ def _algorithm_notes() -> None:
             """
         )
         st.caption(
-            "摄像头由访问网页的浏览器授权并采集（streamlit-webrtc），画面只用于服务器端"
-            "推理，不保存视频；因此项目部署到云端（没有物理摄像头）也能正常使用。"
+            "摄像头由访问网页的浏览器授权并采集（getUserMedia，camera-input-live），"
+            "画面只用于服务器端推理，不保存视频；因此项目部署到云端（没有物理摄像头）"
+            "也能正常使用，且不依赖 WebRTC P2P 连接。"
         )
         st.caption(
             "本项目只做学习状态提示，不构成医学诊断。走神/发呆判定是启发式，"
@@ -473,8 +551,8 @@ def render() -> None:
         "MODULE 01 / FOCUS GUARD",
         meta=" ".join(
             [
-                chip("浏览器摄像头 · WebRTC", "ok"),
-                chip(f"约 {TARGET_FPS:.0f} FPS 推理", "ok"),
+                chip("浏览器摄像头 · 免 WebRTC", "ok"),
+                chip(f"约 {1000 // CAMERA_DEBOUNCE_MS} FPS 推理", "ok"),
                 chip("偏离持续 2 秒才算走神", "ok"),
                 chip("静止注视 10 秒判发呆", "ok"),
                 chip("不保存视频帧", "ok"),
@@ -503,67 +581,39 @@ def render() -> None:
         return
 
     section_label("LIVE CAMERA / 浏览器摄像头")
-    suppress = bool(st.session_state.get("live_suppress"))
-    autostart = bool(st.session_state.pop("live_autostart", False))
-    desired = True if autostart else (False if suppress else None)
-    playing = webrtc_streaming.render_stream(desired)
-    was_playing = bool(st.session_state.get("live_was_playing"))
-    st.session_state["live_was_playing"] = playing
+    # 离开页面时 app.py 会调用 stop_if_running()，这里把残留的界面状态复位。
+    if not MONITOR.running and st.session_state.get("live_active"):
+        st.session_state["live_active"] = False
+    active = bool(st.session_state.get("live_active"))
 
-    if playing and not MONITOR.running and not suppress:
-        ok, message = MONITOR.begin()
-        if ok:
-            flash(f"实时监测已启动 · {message}")
-        else:
-            st.error(message)
-    elif was_playing and not playing and MONITOR.running and not suppress:
-        session = MONITOR.finish()
-        if session:
-            _save_session(session)
-
-    if MONITOR.running:
-        info_col, stop_col = st.columns([2.2, 1])
-        info_col.caption(
-            "正在监测：浏览器画面持续送来做推理。点击视频框的 STOP 或右侧按钮结束，"
-            "离开本页也会自动结束并保存。"
+    if not active:
+        st.caption(
+            "点击下方按钮开始监测：浏览器会请求摄像头权限，画面帧直接回传到"
+            "服务器做推理（普通 HTTPS / WebSocket 通道，不依赖 WebRTC 点对点连接）。"
         )
-        if stop_col.button(
-            "结束监测并保存",
+        st.caption(
+            "看不到画面或一直黑屏时：确认浏览器地址栏的摄像头权限已允许，"
+            "并关闭占用摄像头的其他网页 / 会议软件；云端部署建议配置 HTTPS。"
+        )
+        if st.button(
+            "开始实时监测",
+            type="primary",
             width="stretch",
-            key="live_stop",
+            key="live_start",
         ):
-            st.session_state["live_suppress"] = True
-            session = MONITOR.finish()
-            if session:
-                _save_session(session)
-            st.rerun()
-        with st.expander(":material/mic: 取证录音（可选）", expanded=False):
-            st.caption(
-                "先录音，再点下方「用当前画面取证」。录音只用于本次转写，不保存音频文件。"
-            )
-            st.audio_input(
-                "浏览器录音",
-                sample_rate=16000,
-                key="live_evidence_audio",
-                help="由浏览器麦克风采集，不依赖服务器声卡。",
-            )
-        _live_fragment()
-    else:
-        if suppress:
-            st.info("监测已结束并保存，时间线可在下方「历史记录」查看。")
-            if st.button("重新开始监测", key="live_restart"):
-                st.session_state.pop("live_suppress", None)
-                st.session_state["live_autostart"] = True
+            ok, message = MONITOR.begin()
+            if ok:
+                session_state = st.session_state
+                session_state["live_active"] = True
+                session_state["live_cam_seq"] = (
+                    int(session_state.get("live_cam_seq", 0)) + 1
+                )
+                session_state.pop("live_cam_digest", None)
+                session_state.pop("live_cam_shown", None)
+                flash(f"实时监测已启动 · {message}")
                 st.rerun()
-        else:
-            st.caption(
-                "点击视频框里的 START，浏览器会请求摄像头权限；画面经 WebRTC 实时送到"
-                "服务器推理，不再依赖服务器本地摄像头。"
-            )
-            st.caption(
-                "看不到画面或一直黑屏时：确认浏览器地址栏的摄像头权限已允许，"
-                "并关闭占用摄像头的其他网页 / 会议软件；云端部署建议配置 HTTPS。"
-            )
+            else:
+                st.error(message)
 
         st.markdown('<div class="fm-divider"></div>', unsafe_allow_html=True)
         timeline_module.render_idle_overview()
@@ -573,6 +623,36 @@ def render() -> None:
             st.markdown('<div class="fm-divider"></div>', unsafe_allow_html=True)
             section_label("LAST EVIDENCE / 最近一次取证")
             _render_report(last)
+    else:
+        info_col, stop_col = st.columns([2.2, 1])
+        info_col.caption(
+            "正在监测：浏览器画面按固定间隔回传做推理，检测结果实时叠加在画面上。"
+            "点击右侧按钮结束，离开本页也会自动结束并保存。"
+        )
+        if stop_col.button(
+            "结束监测并保存",
+            width="stretch",
+            key="live_stop",
+        ):
+            st.session_state["live_active"] = False
+            for key in ("live_cam_digest", "live_cam_shown"):
+                st.session_state.pop(key, None)
+            session = MONITOR.finish()
+            if session:
+                _save_session(session)
+            st.rerun()
+        with st.expander(":material/mic: 取证录音（可选）", expanded=False):
+            st.caption(
+                "先录音，再点页面下方「用当前画面取证」。录音只用于本次转写，不保存音频文件。"
+            )
+            st.audio_input(
+                "浏览器录音",
+                sample_rate=16000,
+                key="live_evidence_audio",
+                help="由浏览器麦克风采集，不依赖服务器声卡。",
+            )
+        cam_key = f"live_cam_{int(st.session_state.get('live_cam_seq', 0))}"
+        _live_fragment(cam_key)
 
     timeline_module.render_history()
     _render_blind_history()

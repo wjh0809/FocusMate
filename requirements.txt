@@ -1,18 +1,19 @@
 # Python 3.10 - 3.14
-streamlit>=1.36
+# 锁定到本地验证过的 1.66：DOM 结构与全局 CSS 的选择器是对照这个版本写的
+streamlit>=1.66,<1.67
 streamlit-autorefresh>=1.0.1
 altair>=5.0
 pandas>=2.0
 openai>=1.40
 python-dotenv>=1.0
-# 摄像头走浏览器 WebRTC，服务器只需 headless OpenCV
+# 摄像头走浏览器 camera-input-live（getUserMedia + 普通 WebSocket 回传帧），
+# 不走 WebRTC P2P；服务器只需 headless OpenCV，不依赖任何图形设备
 opencv-python-headless>=4.9
 mediapipe>=0.10.14
 numpy>=1.26
 Pillow>=10.0
 qrcode[pil]>=7.4
-streamlit-webrtc>=0.79
-av>=13.0
+streamlit-camera-input-live>=0.2.0
 pyautogui>=0.9.54
 sounddevice>=0.5.0
 reportlab>=4.1

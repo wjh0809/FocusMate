@@ -46,6 +46,11 @@ import realtime_monitor
 CSS = """
 <style>
 :root {
+  /* 兜底：若部署环境没有读到 .streamlit/config.toml，主题变量也保持暖浅色 */
+  --primary-color: #10B981;
+  --background-color: #F7FAF8;
+  --secondary-background-color: #FFFFFF;
+  --text-color: #374151;
   --fm-cream: #F7FAF8;
   --fm-card: #FFFFFF;
   --fm-card-soft: #FBFDFC;
@@ -145,6 +150,23 @@ footer {
 [data-testid="stExpandSidebarButton"]:hover {
   background: var(--fm-mint-2) !important;
   border-color: var(--fm-accent-line) !important;
+}
+/* 云端/嵌入预览里侧栏被折叠后，展开按钮可能被工具栏的隐藏规则带走 */
+[data-testid="stExpandSidebarButton"],
+[data-testid="stSidebarCollapsedControl"],
+[data-testid="collapsedControl"],
+[data-testid="stSidebarCollapseButton"] {
+  visibility: visible !important;
+  opacity: 1 !important;
+}
+/* 宽屏下强制保留左侧导航：误折叠或窗口尺寸变化后也不会“消失” */
+@media (min-width: 900px) {
+  [data-testid="stSidebar"][data-collapsed="true"] {
+    max-width: none !important;
+    transform: none !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+  }
 }
 
 .fm-brand {
@@ -926,8 +948,11 @@ footer {
 /* ---- controls ---- */
 .stButton > button,
 .stDownloadButton > button,
+[data-testid="stPopoverButton"],
 [data-testid="stBaseButton-secondary"],
-[data-testid="stBaseButton-primary"] {
+[data-testid="stBaseButton-primary"],
+[data-testid="stBaseButton-secondaryFormSubmit"],
+[data-testid="stBaseButton-primaryFormSubmit"] {
   min-height: 42px;
   padding: 0.55rem 1.15rem;
   border-radius: 12px;
@@ -947,7 +972,9 @@ footer {
 }
 .stButton > button:hover,
 .stDownloadButton > button:hover,
-[data-testid="stBaseButton-secondary"]:hover {
+[data-testid="stPopoverButton"]:hover,
+[data-testid="stBaseButton-secondary"]:hover,
+[data-testid="stBaseButton-secondaryFormSubmit"]:hover {
   transform: translateY(-2px) scale(1.01);
   border-color: var(--fm-accent-line);
   background: var(--fm-mint-2);
@@ -955,19 +982,25 @@ footer {
   box-shadow: var(--fm-shadow-hover);
 }
 button[kind="primary"],
-[data-testid="stBaseButton-primary"] {
+button[kind="primaryFormSubmit"],
+[data-testid="stBaseButton-primary"],
+[data-testid="stBaseButton-primaryFormSubmit"] {
   background: linear-gradient(135deg, #34D399, #10B981) !important;
   color: #FFFFFF !important;
   border: 1px solid transparent !important;
   box-shadow: 0 6px 18px rgba(16, 185, 129, 0.28) !important;
 }
 button[kind="primary"] p,
-[data-testid="stBaseButton-primary"] p {
+button[kind="primaryFormSubmit"] p,
+[data-testid="stBaseButton-primary"] p,
+[data-testid="stBaseButton-primaryFormSubmit"] p {
   color: #FFFFFF !important;
   font-weight: 600;
 }
 button[kind="primary"]:hover,
-[data-testid="stBaseButton-primary"]:hover {
+button[kind="primaryFormSubmit"]:hover,
+[data-testid="stBaseButton-primary"]:hover,
+[data-testid="stBaseButton-primaryFormSubmit"]:hover {
   background: linear-gradient(135deg, #3EE4A6, #12C58A) !important;
   transform: translateY(-2px) scale(1.02);
   box-shadow: 0 14px 30px rgba(16, 185, 129, 0.38) !important;
