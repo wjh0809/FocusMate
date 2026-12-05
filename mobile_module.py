@@ -5,6 +5,7 @@ import hashlib
 
 import streamlit as st
 
+from utils import auth
 from utils.icons import MISTAKE as ICON_MISTAKE
 from utils.storage import save_mobile_upload
 from utils.ui import page_header
@@ -32,6 +33,20 @@ def _mobile_css() -> None:
 
 def render() -> None:
     _mobile_css()
+    uid = auth.mobile_target(st.query_params)
+    if not uid:
+        page_header(
+            ICON_MISTAKE,
+            "链接已失效",
+            "请回到电脑端「错题重构」页面，用最新的二维码重新扫码。",
+            "MOBILE UPLOAD / 手机扫码",
+        )
+        return
+    # 手机端没有登录态，这里显式把上传写入扫码时所在的账号目录
+    from utils.user_context import set_user_override
+
+    set_user_override(uid)
+
     page_header(
         ICON_MISTAKE,
         "上传错题",

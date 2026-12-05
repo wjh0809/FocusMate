@@ -110,7 +110,9 @@ def _greeting() -> str:
 
 
 def _display_name() -> str:
-    name = os.environ.get("FOCUSMATE_USER_NAME", "").strip()
+    name = str(st.session_state.get("fm_user_name") or "").strip()
+    if not name:
+        name = os.environ.get("FOCUSMATE_USER_NAME", "").strip()
     return name or "同学"
 
 

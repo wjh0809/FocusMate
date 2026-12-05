@@ -32,6 +32,7 @@ from utils.storage import (
     list_mistakes,
     mistake_stats,
 )
+from utils import auth
 from utils.ui import flash, show_flash
 
 import feynman_module
@@ -1606,7 +1607,7 @@ st.markdown(CSS, unsafe_allow_html=True)
 
 
 def _profile_markup() -> str:
-    name = os.environ.get("FOCUSMATE_USER_NAME", "").strip() or "同学"
+    name = str(st.session_state.get("fm_user_name") or "同学").strip() or "同学"
     active_days = {
         str(session.get("created_at", ""))[:10] for session in list_focus_sessions(limit=None)
     }
@@ -1702,14 +1703,23 @@ def _sidebar() -> str:
               </div>
               <div class="fm-side-row">
                 <span><span class="fm-dot ok"></span>Local Storage</span>
-                <b>DATA/</b>
+                <b>DATA/USERS</b>
               </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-        st.caption("截图、录音转写与错题默认只保存在本机。")
+        if st.button(
+            "退出登录",
+            icon=":material/logout:",
+            use_container_width=True,
+            key="fm_logout",
+        ):
+            auth.logout()
+            st.rerun()
+
+        st.caption("数据按账号隔离，保存在本机 data/users/ 中。")
         st.caption(f"{APP_NAME} v{VERSION} · 为专注而战")
     return nav
 
@@ -1718,6 +1728,12 @@ def main() -> None:
     if st.query_params.get("mobile"):
         mobile_module.render()
         return
+    if not auth.ensure_authenticated():
+        return
+    # 桌面端一律按登录账号取数据，清掉手机页可能残留的覆盖值
+    from utils.user_context import set_user_override
+
+    set_user_override("")
     _mobile_sync_watcher()
     nav = _sidebar()
     if nav != NAV_FOCUS:

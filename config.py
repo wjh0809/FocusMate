@@ -13,15 +13,14 @@ VERSION = "1.0.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
-IMAGE_DIR = DATA_DIR / "images"
-CAPTURE_DIR = DATA_DIR / "captures"
+# 账号文件与每个账号的独立数据目录（错题、笔记、文件夹、截图等都在自己的目录里）
+ACCOUNTS_FILE = DATA_DIR / "accounts.json"
+SECRET_FILE = DATA_DIR / "secret.key"
+USERS_DIR = DATA_DIR / "users"
 PDF_OUTPUT_DIR = Path(tempfile.gettempdir()) / "focusmate" / "pdfs"
-MOBILE_SYNC_DIR = DATA_DIR / "mobile_sync"
-FOLDERS_FILE = DATA_DIR / "folders.json"
-FOLDER_FILES_DIR = DATA_DIR / "folder_files"
-MISTAKES_FILE = DATA_DIR / "mistakes.json"
-BLIND_SPOTS_FILE = DATA_DIR / "blind_spots.json"
-FOCUS_SESSIONS_FILE = DATA_DIR / "focus_sessions.json"
+
+USER_DATA_FILES = ("folders.json", "mistakes.json", "blind_spots.json", "focus_sessions.json")
+USER_DATA_DIRS = ("images", "captures", "mobile_sync", "folder_files")
 
 # 兼容两种模型放置方式：工程根目录或 models/
 _MODEL_CANDIDATES = (
@@ -55,10 +54,7 @@ AUDIO_SECONDS = 5
 
 for _folder in (
     DATA_DIR,
-    IMAGE_DIR,
-    CAPTURE_DIR,
-    MOBILE_SYNC_DIR,
-    FOLDER_FILES_DIR,
+    USERS_DIR,
     PDF_OUTPUT_DIR,
 ):
     _folder.mkdir(parents=True, exist_ok=True)

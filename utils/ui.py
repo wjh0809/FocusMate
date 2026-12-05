@@ -138,19 +138,38 @@ def chat_to_folder_panel(
     hint: str = "",
 ) -> None:
     """会话记录按需存入学习文件夹：新建文件夹或选已有文件夹，存笔记或 .md 文件。"""
+    has_content = any(
+        str(m.get("content", "")).strip() and m.get("role") != "system"
+        for m in messages
+    )
+    text = conversation_to_markdown(messages, title) if has_content else ""
+    text_to_folder_panel(
+        text,
+        title,
+        key_prefix,
+        hint=hint,
+        empty_hint="还没有对话内容，聊几轮再来保存。",
+    )
+
+
+def text_to_folder_panel(
+    markdown_text: str,
+    title: str,
+    key_prefix: str,
+    hint: str = "",
+    empty_hint: str = "还没有可保存的内容。",
+    caption: str = "保存是可选操作，不点不会写入任何位置。",
+) -> None:
+    """把一段 Markdown 内容按需存入学习文件夹（新建 / 已有，笔记 / .md 文件）。"""
     from utils import folders
 
     with st.expander(":material/folder_open: 存入学习文件夹", expanded=False):
-        if not any(
-            str(m.get("content", "")).strip() and m.get("role") != "system"
-            for m in messages
-        ):
-            st.caption("还没有对话内容，聊几轮再来保存。")
+        if not (markdown_text or "").strip():
+            st.caption(empty_hint)
             return
 
-        transcript = conversation_to_markdown(messages, title)
         existing = folders.list_folders()
-        st.caption("保存是可选操作，不点不会写入任何位置。")
+        st.caption(caption)
 
         targets = ["新建文件夹"]
         if existing:
@@ -209,14 +228,14 @@ def chat_to_folder_panel(
             if fmt == "生成 Markdown 文件":
                 slug = (hint or title).replace(" ", "_")[:40]
                 filename = f"{slug}_{datetime.now():%Y%m%d_%H%M}.md"
-                item = folders.add_file(folder_id, filename, transcript.encode("utf-8"))
+                item = folders.add_file(folder_id, filename, markdown_text.encode("utf-8"))
             else:
-                item = folders.add_note(folder_id, title, transcript)
+                item = folders.add_note(folder_id, title, markdown_text)
 
             if not item:
                 st.error("保存失败，请检查文件夹状态后重试。")
                 return
-            flash(f"对话已存入文件夹「{folder_name}」")
+            flash(f"已存入文件夹「{folder_name}」")
             st.rerun()
 
 

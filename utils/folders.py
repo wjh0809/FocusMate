@@ -11,7 +11,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from config import BASE_DIR, FOLDER_FILES_DIR, FOLDERS_FILE
+from config import BASE_DIR
+from utils.user_context import user_dir, user_file
 
 _LOCK = threading.RLock()
 _ACCENTS = ("mint", "sky", "amber", "violet", "teal")
@@ -22,32 +23,38 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def _folders_file() -> Path:
+    return user_file("folders.json")
+
+
 def _read() -> dict[str, Any]:
-    if not FOLDERS_FILE.exists():
+    path = _folders_file()
+    if not path.exists():
         return {"folders": []}
     try:
-        with FOLDERS_FILE.open("r", encoding="utf-8") as fh:
+        with path.open("r", encoding="utf-8") as fh:
             data = json.load(fh)
         if not isinstance(data, dict) or not isinstance(data.get("folders"), list):
             raise ValueError("schema mismatch")
         return data
     except Exception:
-        backup = FOLDERS_FILE.with_name(
-            f"{FOLDERS_FILE.stem}.corrupt-{datetime.now():%Y%m%d%H%M%S}{FOLDERS_FILE.suffix}"
+        backup = path.with_name(
+            f"{path.stem}.corrupt-{datetime.now():%Y%m%d%H%M%S}{path.suffix}"
         )
         try:
-            FOLDERS_FILE.replace(backup)
+            path.replace(backup)
         except OSError:
             pass
         return {"folders": []}
 
 
 def _write(data: dict[str, Any]) -> None:
-    FOLDERS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = FOLDERS_FILE.with_suffix(FOLDERS_FILE.suffix + ".tmp")
+    path = _folders_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
     with tmp.open("w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False, indent=2)
-    os.replace(tmp, FOLDERS_FILE)
+    os.replace(tmp, path)
 
 
 def _find(data: dict[str, Any], folder_id: str) -> dict[str, Any] | None:
@@ -163,7 +170,7 @@ def add_file(folder_id: str, filename: str, data_bytes: bytes) -> dict[str, Any]
             if item.get("digest") == digest:
                 return item
         safe = _safe_filename(filename)
-        dest_dir = FOLDER_FILES_DIR / folder_id
+        dest_dir = user_dir("folder_files") / folder_id
         dest_dir.mkdir(parents=True, exist_ok=True)
         stored = dest_dir / f"{uuid.uuid4().hex[:8]}_{safe}"
         stored.write_bytes(data_bytes)
@@ -206,6 +213,6 @@ def resolve_file(relative_path: str) -> Path | None:
     if not relative_path:
         return None
     path = (BASE_DIR / relative_path).resolve()
-    if FOLDER_FILES_DIR.resolve() not in path.parents or not path.is_file():
+    if user_dir("folder_files", create=False).resolve() not in path.parents or not path.is_file():
         return None
     return path

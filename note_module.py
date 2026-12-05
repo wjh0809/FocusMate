@@ -17,6 +17,7 @@ from utils.ui import (
     page_header,
     section_label,
     stream_markdown,
+    text_to_folder_panel,
 )
 
 NOTES_FOLDER = "笔记"
@@ -337,6 +338,13 @@ def render() -> None:
         title = st.session_state.get("note_title") or "未命名"
         st.caption(
             f"已自动同步到「{NOTES_FOLDER}」文件夹 · 《{title}》（可在学习首页查看）"
+        )
+        text_to_folder_panel(
+            draft,
+            title if title != "未命名" else (_draft_title(draft) or "智能笔记"),
+            "note_folder",
+            hint="智能笔记",
+            caption="这份笔记已自动存入「笔记」文件夹；也可以另存到其他学习文件夹。",
         )
 
     if sources:

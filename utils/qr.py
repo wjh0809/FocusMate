@@ -5,6 +5,7 @@ import base64
 import io
 import os
 import socket
+from urllib.parse import quote
 
 # 手机热点 / USB 共享网络 / Windows 移动热点 的典型网段
 _PREFERRED_PREFIXES = ("192.168.137.", "192.168.42.", "192.168.43.", "172.20.10.")
@@ -77,9 +78,18 @@ def _port() -> str:
 
 def mobile_upload_url() -> str:
     base = os.environ.get("FOCUSMATE_PUBLIC_URL", "").strip().rstrip("/")
-    if base:
-        return f"{base}/?mobile=1"
-    return f"http://{_lan_ip()}:{_port()}/?mobile=1"
+    url = f"{base}/?mobile=1" if base else f"http://{_lan_ip()}:{_port()}/?mobile=1"
+    # URL 里带上账号与签名，手机端无需登录就能上传到发起扫码的账号
+    try:
+        from utils import auth
+        from utils.user_context import current_uid
+
+        uid = current_uid()
+        if uid:
+            url += f"&u={quote(uid)}&t={quote(auth.mobile_token(uid))}"
+    except Exception:
+        pass
+    return url
 
 
 def qr_data_uri(text: str, box_size: int = 5) -> str | None:

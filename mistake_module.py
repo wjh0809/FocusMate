@@ -24,8 +24,9 @@ from utils.ui import (
     flash,
     page_header,
     pdf_download,
-    stream_markdown,
     section_label,
+    stream_markdown,
+    text_to_folder_panel,
 )
 
 MISTAKE_ANALYSIS_PROMPT = """你是一名严谨的错题重构教练，擅长数理化与工科题目。
@@ -70,6 +71,14 @@ def _reset_upload_state(image_hash: str) -> None:
     st.session_state["mistake_analysis"] = ""
     st.session_state["mistake_similar"] = ""
     st.session_state["mistake_saved_id"] = None
+
+
+def _report_title(analysis: str) -> str:
+    for raw in (analysis or "").splitlines():
+        line = raw.strip().lstrip("#>-*• ").strip()
+        if line and not line.startswith("|"):
+            return line[:24]
+    return "错题重构"
 
 
 def _pending_mobile_image() -> tuple[bytes | None, dict | None]:
@@ -323,6 +332,14 @@ def render() -> None:
                 f"mistake_report_{image_hash[:8]}",
                 "错题重构 · 同源题报告",
                 key=f"mistake_{image_hash[:8]}",
+            )
+
+            text_to_folder_panel(
+                content,
+                _report_title(analysis),
+                f"mistake_folder_{image_hash[:8]}",
+                hint="错题重构",
+                caption="把这份错因解析和同源题收进学习文件夹，首页「文件」里随时翻看。",
             )
 
             saved_id = st.session_state.get("mistake_saved_id")

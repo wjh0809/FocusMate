@@ -16,14 +16,9 @@ from PIL import Image
 
 from config import (
     BASE_DIR,
-    BLIND_SPOTS_FILE,
-    CAPTURE_DIR,
     EBBINGHAUS_INTERVALS,
-    FOCUS_SESSIONS_FILE,
-    IMAGE_DIR,
-    MISTAKES_FILE,
-    MOBILE_SYNC_DIR,
 )
+from utils.user_context import user_dir, user_file
 
 _LOCK = threading.RLock()
 
@@ -71,7 +66,7 @@ def _write(path: Path, data: dict[str, Any]) -> None:
 def _save_image(image_bytes: bytes | None, prefix: str, item_id: str) -> str | None:
     if not image_bytes:
         return None
-    folder = IMAGE_DIR if prefix == "mistake" else CAPTURE_DIR
+    folder = user_dir("images") if prefix == "mistake" else user_dir("captures")
     try:
         with Image.open(io.BytesIO(image_bytes)) as im:
             fmt = (im.format or "PNG").upper()
@@ -101,11 +96,11 @@ def save_mobile_upload(image_bytes: bytes) -> dict[str, Any] | None:
         pass
 
     with _LOCK:
-        MOBILE_SYNC_DIR.mkdir(parents=True, exist_ok=True)
+        sync_dir = user_dir("mobile_sync")
         digest = hashlib.sha1(image_bytes).hexdigest()[:10]
         stamp = datetime.now()
         name = f"sync_{stamp:%Y%m%d_%H%M%S}_{digest}.{ext}"
-        dest = MOBILE_SYNC_DIR / name
+        dest = sync_dir / name
         dest.write_bytes(image_bytes)
         record = {
             "path": str(dest.relative_to(BASE_DIR)).replace("\\", "/"),
@@ -114,13 +109,14 @@ def save_mobile_upload(image_bytes: bytes) -> dict[str, Any] | None:
             "size": len(image_bytes),
             "digest": digest,
         }
-        _write(MOBILE_SYNC_DIR / "latest.json", {"upload": record})
+        _write(sync_dir / "latest.json", {"upload": record})
         return record
 
 
 def get_latest_mobile_upload() -> dict[str, Any] | None:
     """读取最新的同步图片记录；文件缺失或记录损坏时返回 None。"""
-    pointer = MOBILE_SYNC_DIR / "latest.json"
+    sync_dir = user_dir("mobile_sync", create=False)
+    pointer = sync_dir / "latest.json"
     if not pointer.exists():
         return None
     try:
@@ -130,7 +126,7 @@ def get_latest_mobile_upload() -> dict[str, Any] | None:
         if not isinstance(record, dict) or not record.get("path"):
             return None
         file_path = (BASE_DIR / record["path"]).resolve()
-        if MOBILE_SYNC_DIR.resolve() not in file_path.parents or not file_path.is_file():
+        if sync_dir.resolve() not in file_path.parents or not file_path.is_file():
             return None
         return record
     except Exception:
@@ -177,7 +173,7 @@ def add_mistake(
     source: str = "upload",
 ) -> dict[str, Any]:
     with _LOCK:
-        data = _read(MISTAKES_FILE, "mistakes")
+        data = _read(user_file("mistakes.json"), "mistakes")
         item_id = uuid.uuid4().hex[:12]
         item: dict[str, Any] = {
             "id": item_id,
@@ -193,7 +189,7 @@ def add_mistake(
             "source": source,
         }
         data["mistakes"].insert(0, item)
-        _write(MISTAKES_FILE, data)
+        _write(user_file("mistakes.json"), data)
         return item
 
 
@@ -205,7 +201,7 @@ def update_mistake(
     title: str | None = None,
 ) -> dict[str, Any] | None:
     with _LOCK:
-        data = _read(MISTAKES_FILE, "mistakes")
+        data = _read(user_file("mistakes.json"), "mistakes")
         for item in data["mistakes"]:
             if item.get("id") != mistake_id:
                 continue
@@ -217,14 +213,14 @@ def update_mistake(
             if similar_questions is not None:
                 item["similar_questions"] = similar_questions
             item["updated_at"] = _now()
-            _write(MISTAKES_FILE, data)
+            _write(user_file("mistakes.json"), data)
             return item
     return None
 
 
 def list_mistakes() -> list[dict[str, Any]]:
     with _LOCK:
-        data = _read(MISTAKES_FILE, "mistakes")
+        data = _read(user_file("mistakes.json"), "mistakes")
     items = data.get("mistakes", [])
     return sorted(items, key=lambda x: x.get("created_at", ""), reverse=True)
 
@@ -238,7 +234,7 @@ def get_mistake(mistake_id: str) -> dict[str, Any] | None:
 
 def mark_reviewed(mistake_id: str) -> dict[str, Any] | None:
     with _LOCK:
-        data = _read(MISTAKES_FILE, "mistakes")
+        data = _read(user_file("mistakes.json"), "mistakes")
         for item in data["mistakes"]:
             if item.get("id") != mistake_id:
                 continue
@@ -247,7 +243,7 @@ def mark_reviewed(mistake_id: str) -> dict[str, Any] | None:
             item["next_review"] = _next_review(count)
             item.setdefault("review_log", []).append({"at": _now(), "stage": count})
             item["updated_at"] = _now()
-            _write(MISTAKES_FILE, data)
+            _write(user_file("mistakes.json"), data)
             return item
     return None
 
@@ -285,7 +281,7 @@ def add_blind_spot(
     tag: str = "高危盲区",
 ) -> dict[str, Any]:
     with _LOCK:
-        data = _read(BLIND_SPOTS_FILE, "blind_spots")
+        data = _read(user_file("blind_spots.json"), "blind_spots")
         item_id = uuid.uuid4().hex[:12]
         item = {
             "id": item_id,
@@ -296,13 +292,13 @@ def add_blind_spot(
             "screenshot_path": _save_image(screenshot_bytes, "capture", item_id),
         }
         data["blind_spots"].insert(0, item)
-        _write(BLIND_SPOTS_FILE, data)
+        _write(user_file("blind_spots.json"), data)
         return item
 
 
 def list_blind_spots(limit: int | None = None) -> list[dict[str, Any]]:
     with _LOCK:
-        data = _read(BLIND_SPOTS_FILE, "blind_spots")
+        data = _read(user_file("blind_spots.json"), "blind_spots")
     items = sorted(
         data.get("blind_spots", []), key=lambda x: x.get("created_at", ""), reverse=True
     )
@@ -311,7 +307,7 @@ def list_blind_spots(limit: int | None = None) -> list[dict[str, Any]]:
 
 def clear_blind_spots() -> int:
     with _LOCK:
-        data = _read(BLIND_SPOTS_FILE, "blind_spots")
+        data = _read(user_file("blind_spots.json"), "blind_spots")
         items = data.get("blind_spots", [])
         for item in items:
             rel = item.get("screenshot_path")
@@ -319,11 +315,11 @@ def clear_blind_spots() -> int:
                 continue
             path = (BASE_DIR / rel).resolve()
             try:
-                if CAPTURE_DIR.resolve() in path.parents and path.is_file():
+                if user_dir("captures", create=False).resolve() in path.parents and path.is_file():
                     path.unlink()
             except OSError:
                 pass
-        _write(BLIND_SPOTS_FILE, {"blind_spots": []})
+        _write(user_file("blind_spots.json"), {"blind_spots": []})
         return len(items)
 
 
@@ -333,7 +329,7 @@ def clear_blind_spots() -> int:
 def add_focus_session(session: dict[str, Any]) -> dict[str, Any]:
     """保存一段实时监测会话；只存数值时间线，不存视频帧。"""
     with _LOCK:
-        data = _read(FOCUS_SESSIONS_FILE, "sessions")
+        data = _read(user_file("focus_sessions.json"), "sessions")
         item = dict(session)
         item["id"] = uuid.uuid4().hex[:12]
         item["created_at"] = _now()
@@ -343,13 +339,13 @@ def add_focus_session(session: dict[str, Any]) -> dict[str, Any]:
             item["stats"] = {}
         data["sessions"].insert(0, item)
         data["sessions"] = data["sessions"][:12]
-        _write(FOCUS_SESSIONS_FILE, data)
+        _write(user_file("focus_sessions.json"), data)
         return item
 
 
 def list_focus_sessions(limit: int | None = 12) -> list[dict[str, Any]]:
     with _LOCK:
-        data = _read(FOCUS_SESSIONS_FILE, "sessions")
+        data = _read(user_file("focus_sessions.json"), "sessions")
     items = sorted(
         data.get("sessions", []),
         key=lambda x: x.get("created_at", ""),
@@ -364,9 +360,9 @@ def focus_session_count() -> int:
 
 def clear_focus_sessions() -> int:
     with _LOCK:
-        data = _read(FOCUS_SESSIONS_FILE, "sessions")
+        data = _read(user_file("focus_sessions.json"), "sessions")
         count = len(data.get("sessions", []))
-        _write(FOCUS_SESSIONS_FILE, {"sessions": []})
+        _write(user_file("focus_sessions.json"), {"sessions": []})
         return count
 
 
