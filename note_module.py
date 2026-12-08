@@ -7,6 +7,7 @@ from datetime import datetime
 import streamlit as st
 
 from utils.folders import add_note, ensure_folder, update_note
+from utils.i18n import tr, with_ai_lang
 from utils.icons import NOTES as ICON_NOTES
 from utils.llm_client import LLMError, has_key, stream_chat, stream_vision
 from utils.ui import (
@@ -80,12 +81,17 @@ def _expand_materials(files: list) -> list[dict]:
             try:
                 pages = _pdf_pages(data, MAX_MATERIALS - len(materials))
             except Exception as exc:
-                st.error(f"PDF「{file.name}」解析失败：{exc}")
+                st.error(tr(f"PDF「{file.name}」解析失败：{exc}",
+                            f"Failed to render PDF “{file.name}”: {exc}"))
                 continue
             if not pages:
-                st.warning(f"PDF「{file.name}」没有可渲染的页面。")
+                st.warning(tr(f"PDF「{file.name}」没有可渲染的页面。",
+                              f"PDF “{file.name}” has no renderable pages."))
             for idx, page in enumerate(pages, 1):
-                materials.append({"name": f"{file.name} · 第 {idx} 页", "bytes": page})
+                materials.append({
+                    "name": tr(f"{file.name} · 第 {idx} 页", f"{file.name} · page {idx}"),
+                    "bytes": page,
+                })
         else:
             materials.append({"name": file.name, "bytes": data})
     return materials
@@ -117,7 +123,10 @@ def _draft_title(draft: str) -> str:
 
 def _auto_save(draft: str) -> tuple[str, str] | None:
     """生成 / 修改后自动写入「笔记」文件夹；同一轮只更新同一条笔记。"""
-    title = _draft_title(draft) or f"智能笔记 · {datetime.now():%m-%d %H:%M}"
+    title = _draft_title(draft) or tr(
+        f"智能笔记 · {datetime.now():%m-%d %H:%M}",
+        f"Smart Note · {datetime.now():%m-%d %H:%M}",
+    )
     folder = ensure_folder(NOTES_FOLDER)
     saved_id = st.session_state.get("note_saved_id")
     if saved_id:
@@ -135,57 +144,66 @@ def _auto_save(draft: str) -> tuple[str, str] | None:
 
 def _material_block(sources: list[dict]) -> str:
     return "\n\n".join(
-        f"### 素材 {i}\n{src['text']}" for i, src in enumerate(sources, 1)
+        tr(f"### 素材 {i}\n{src['text']}", f"### Material {i}\n{src['text']}")
+        for i, src in enumerate(sources, 1)
     )
 
 
 def _generate(requirement: str) -> None:
     images = st.session_state.get("note_images") or []
     if not images:
-        st.warning("先上传至少一张素材（PPT 截图 / 板书 / 手写草稿）。")
+        st.warning(tr("先上传至少一张素材（PPT 截图 / 板书 / 手写草稿）。",
+                      "Upload at least one material first (slide, board or draft)."))
         return
 
-    status = st.status("AI 正在分析素材并生成笔记…", expanded=True)
+    status = st.status(tr("AI 正在分析素材并生成笔记…", "AI is reading the materials and writing notes…"), expanded=True)
     with status:
         sources: list[dict] = []
         for idx, raw in enumerate(images, 1):
-            st.write(f"转录第 {idx}/{len(images)} 张素材 …")
+            st.write(tr(f"转录第 {idx}/{len(images)} 张素材 …",
+                        f"Transcribing material {idx}/{len(images)} …"))
             try:
-                text = collect_stream(stream_vision(raw, VISION_PROMPT))
+                text = collect_stream(stream_vision(raw, with_ai_lang(VISION_PROMPT)))
             except LLMError as exc:
-                status.update(label="素材分析失败", state="error")
+                status.update(label=tr("素材分析失败", "Material analysis failed"), state="error")
                 st.error(str(exc))
                 return
-            sources.append({"name": f"素材 {idx}", "text": text or "（模型没有返回转录）"})
+            sources.append({
+                "name": tr(f"素材 {idx}", f"Material {idx}"),
+                "text": text or tr("（模型没有返回转录）", "(the model returned no transcription)"),
+            })
 
-        st.write("整理成结构化笔记 …")
-        prompt = (
+        st.write(tr("整理成结构化笔记 …", "Composing structured notes …"))
+        prompt = tr(
             f"用户要求：{requirement.strip() or '无特别要求，按默认结构整理。'}\n\n"
-            f"【素材转录】\n{_material_block(sources)}\n\n请输出一份完整笔记。"
+            f"【素材转录】\n{_material_block(sources)}\n\n请输出一份完整笔记。",
+            f"User request: {requirement.strip() or 'No special request; use the default structure.'}\n\n"
+            f"[Material transcripts]\n{_material_block(sources)}\n\n"
+            "Output one complete note.",
         )
         try:
             draft = stream_markdown(
                 stream_chat(
                     [
-                        {"role": "system", "content": COMPOSE_SYSTEM},
+                        {"role": "system", "content": with_ai_lang(COMPOSE_SYSTEM)},
                         {"role": "user", "content": prompt},
                     ],
                     temperature=0.4,
                 )
             )
         except LLMError as exc:
-            status.update(label="笔记生成失败", state="error")
+            status.update(label=tr("笔记生成失败", "Note generation failed"), state="error")
             st.error(str(exc))
             return
         if not draft:
-            status.update(label="笔记生成失败", state="error")
-            st.error("模型没有返回内容，请稍后重试。")
+            status.update(label=tr("笔记生成失败", "Note generation failed"), state="error")
+            st.error(tr("模型没有返回内容，请稍后重试。", "The model returned nothing. Try again."))
             return
 
         st.session_state["note_sources"] = sources
         st.session_state["note_draft"] = draft
         saved = _auto_save(draft)
-        status.update(label="笔记已生成并入库", state="complete")
+        status.update(label=tr("笔记已生成并入库", "Note generated and saved"), state="complete")
 
     messages = st.session_state["note_messages"]
     if requirement.strip():
@@ -195,13 +213,19 @@ def _generate(requirement: str) -> None:
         messages.append(
             {
                 "role": "assistant",
-                "content": f"已根据 {len(images)} 页素材整理出笔记《{title}》，并自动存入「笔记」文件夹。",
+                "content": tr(
+                    f"已根据 {len(images)} 页素材整理出笔记《{title}》，并自动存入「笔记」文件夹。",
+                    f"Composed “{title}” from {len(images)} page(s) of material and saved it to the Notes folder.",
+                ),
             }
         )
-        flash(f"笔记《{title}》已存入「笔记」文件夹")
+        flash(tr(f"笔记《{title}》已存入「笔记」文件夹",
+                 f"Note “{title}” saved to the Notes folder"))
     else:
         messages.append(
-            {"role": "assistant", "content": "笔记已生成，但写入文件夹失败，请稍后重试。"}
+            {"role": "assistant",
+             "content": tr("笔记已生成，但写入文件夹失败，请稍后重试。",
+                           "The note was generated but saving to the folder failed. Try again.")}
         )
     st.rerun()
 
@@ -209,46 +233,55 @@ def _generate(requirement: str) -> None:
 def _revise(requirement: str) -> None:
     draft = st.session_state.get("note_draft") or ""
     sources = st.session_state.get("note_sources") or []
-    prompt = (
+    prompt = tr(
         f"【素材转录】\n{_material_block(sources) or '（无素材转录）'}\n\n"
         f"【当前笔记草稿】\n{draft}\n\n"
-        f"【用户要求】\n{requirement.strip()}\n\n请输出完整的新版笔记。"
+        f"【用户要求】\n{requirement.strip()}\n\n请输出完整的新版笔记。",
+        f"[Material transcripts]\n{_material_block(sources) or '(none)'}\n\n"
+        f"[Current note draft]\n{draft}\n\n"
+        f"[User request]\n{requirement.strip()}\n\n"
+        "Output the complete new version of the note.",
     )
-    with st.status("按你的要求更新笔记…", expanded=True) as status:
+    with st.status(tr("按你的要求更新笔记…", "Updating the note as requested…"), expanded=True) as status:
         try:
             new_draft = stream_markdown(
                 stream_chat(
                     [
-                        {"role": "system", "content": REVISE_SYSTEM},
+                        {"role": "system", "content": with_ai_lang(REVISE_SYSTEM)},
                         {"role": "user", "content": prompt},
                     ],
                     temperature=0.4,
                 )
             )
         except LLMError as exc:
-            status.update(label="更新失败", state="error")
+            status.update(label=tr("更新失败", "Update failed"), state="error")
             st.error(str(exc))
             return
         if not new_draft:
-            status.update(label="更新失败", state="error")
-            st.error("模型没有返回内容，请稍后重试。")
+            status.update(label=tr("更新失败", "Update failed"), state="error")
+            st.error(tr("模型没有返回内容，请稍后重试。", "The model returned nothing. Try again."))
             return
 
         st.session_state["note_draft"] = new_draft
         saved = _auto_save(new_draft)
-        status.update(label="笔记已更新", state="complete")
+        status.update(label=tr("笔记已更新", "Note updated"), state="complete")
 
     messages = st.session_state["note_messages"]
     messages.append({"role": "user", "content": requirement.strip()})
     if saved:
         title, _ = saved
         messages.append(
-            {"role": "assistant", "content": f"已按你的要求更新笔记《{title}》，改动已同步到「笔记」文件夹。"}
+            {"role": "assistant",
+             "content": tr(f"已按你的要求更新笔记《{title}》，改动已同步到「笔记」文件夹。",
+                           f"Updated “{title}” as requested; changes are synced to the Notes folder.")}
         )
-        flash("笔记已更新并同步到「笔记」文件夹")
+        flash(tr("笔记已更新并同步到「笔记」文件夹",
+                 "Note updated and synced to the Notes folder"))
     else:
         messages.append(
-            {"role": "assistant", "content": "笔记已更新，但同步到文件夹失败，请稍后重试。"}
+            {"role": "assistant",
+             "content": tr("笔记已更新，但同步到文件夹失败，请稍后重试。",
+                           "The note was updated but syncing to the folder failed. Try again.")}
         )
     st.rerun()
 
@@ -256,8 +289,10 @@ def _revise(requirement: str) -> None:
 def render() -> None:
     page_header(
         ICON_NOTES,
-        "智能笔记",
-        "上传课件截图、板书照片或手写草稿，提要求，AI 整理成结构化笔记，并自动存入「笔记」文件夹。",
+        tr("智能笔记", "Smart Notes"),
+        tr("上传课件截图、板书照片或手写草稿，提要求，AI 整理成结构化笔记，并自动存入「笔记」文件夹。",
+           "Upload slides, board photos or handwritten drafts, tell AI how to organize them, "
+           "and get structured notes saved to your Notes folder automatically."),
         "MODULE 05 / SMART NOTES",
     )
     api_missing_notice("QWEN_API_KEY", "DEEPSEEK_API_KEY")
@@ -265,7 +300,8 @@ def render() -> None:
 
     round_no = st.session_state.get("note_upload_round", 0)
     uploaded = st.file_uploader(
-        "上传素材（PPT 截图 / PDF 课件 / 板书照片 / 手写草稿）",
+        tr("上传素材（PPT 截图 / PDF 课件 / 板书照片 / 手写草稿）",
+           "Upload materials (slides / PDF / board photos / handwritten drafts)"),
         type=["png", "jpg", "jpeg", "webp", "pdf"],
         accept_multiple_files=True,
         key=f"note_upload_{round_no}",
@@ -273,10 +309,13 @@ def render() -> None:
     files = list(uploaded or [])
     oversized = [f for f in files if len(f.getvalue()) > 15 * 1024 * 1024]
     if oversized:
-        st.error("部分文件超过 15MB，已忽略：" + "、".join(f.name for f in oversized))
+        st.error(tr("部分文件超过 15MB，已忽略：" + "、".join(f.name for f in oversized),
+                    "Some files exceed 15 MB and were skipped: " + ", ".join(f.name for f in oversized)))
         files = [f for f in files if f not in oversized]
     if len(files) > MAX_MATERIALS:
-        st.warning(f"一次最多 {MAX_MATERIALS} 份素材，已只保留前 {MAX_MATERIALS} 份。")
+        st.warning(tr(f"一次最多 {MAX_MATERIALS} 份素材，已只保留前 {MAX_MATERIALS} 份。",
+                      f"At most {MAX_MATERIALS} materials per round; only the first "
+                      f"{MAX_MATERIALS} were kept."))
         files = files[:MAX_MATERIALS]
 
     key = _key_of(files)
@@ -286,7 +325,8 @@ def render() -> None:
         _reset_round(key, [m["bytes"] for m in materials])
         st.session_state["note_names"] = [m["name"] for m in materials]
         if had_draft:
-            flash("素材已变动，本轮笔记已重置，请重新生成")
+            flash(tr("素材已变动，本轮笔记已重置，请重新生成",
+                     "Materials changed — this round's note was reset. Generate again."))
 
     images = st.session_state.get("note_images") or []
     names = st.session_state.get("note_names") or []
@@ -294,34 +334,38 @@ def render() -> None:
         cols = st.columns(min(len(images), 3))
         for idx, raw in enumerate(images):
             with cols[idx % len(cols)]:
-                caption = names[idx] if idx < len(names) else f"素材 {idx + 1}"
+                caption = names[idx] if idx < len(names) else tr(f"素材 {idx + 1}", f"Material {idx + 1}")
                 st.image(raw, caption=caption, use_container_width=True)
     else:
         st.info(
-            "支持 JPG / PNG / WebP 图片与 PDF 课件（自动渲染前 "
-            f"{MAX_MATERIALS} 页）；PPT 可导出为 PDF 或截图后上传。"
+            tr("支持 JPG / PNG / WebP 图片与 PDF 课件（自动渲染前 "
+               f"{MAX_MATERIALS} 页）；PPT 可导出为 PDF 或截图后上传。",
+               "JPG / PNG / WebP images and PDF decks are supported (the first "
+               f"{MAX_MATERIALS} pages are rendered). Export PPT to PDF or upload screenshots.")
         )
 
     draft = st.session_state.get("note_draft") or ""
     generate_col, clear_col = st.columns([3, 1])
     if generate_col.button(
-        "重新生成笔记" if draft else "生成笔记初稿",
+        tr("重新生成笔记", "Regenerate note") if draft else tr("生成笔记初稿", "Generate draft"),
         type="primary",
         use_container_width=True,
         disabled=not ready or not files,
     ):
         _generate("")
-    if clear_col.button("清空本轮", use_container_width=True):
+    if clear_col.button(tr("清空本轮", "Clear round"), use_container_width=True):
         _clear_round()
         st.rerun()
 
+    notes_name = tr("笔记", "Notes")
     st.markdown(
         " ".join(
             [
-                chip(f"自动归入「{NOTES_FOLDER}」文件夹", "ok"),
-                chip(f"单轮最多 {MAX_MATERIALS} 页素材", "ok"),
+                chip(tr(f"自动归入「{NOTES_FOLDER}」文件夹", f"Auto-filed into the {notes_name} folder"), "ok"),
+                chip(tr(f"单轮最多 {MAX_MATERIALS} 页素材", f"Up to {MAX_MATERIALS} pages per round"), "ok"),
                 chip(
-                    "Qwen-VL + DeepSeek 待命" if ready else "等待 API Key",
+                    tr("Qwen-VL + DeepSeek 待命", "Qwen-VL + DeepSeek ready")
+                    if ready else tr("等待 API Key", "Waiting for API key"),
                     "ok" if ready else "warn",
                 ),
             ]
@@ -333,28 +377,31 @@ def render() -> None:
 
     if draft:
         st.markdown('<div class="fm-divider"></div>', unsafe_allow_html=True)
-        section_label("CURRENT NOTE / 当前笔记")
+        section_label(tr("CURRENT NOTE / 当前笔记", "CURRENT NOTE"))
         st.markdown(draft)
-        title = st.session_state.get("note_title") or "未命名"
+        title = st.session_state.get("note_title") or tr("未命名", "Untitled")
         st.caption(
-            f"已自动同步到「{NOTES_FOLDER}」文件夹 · 《{title}》（可在学习首页查看）"
+            tr(f"已自动同步到「{NOTES_FOLDER}」文件夹 · 《{title}》（可在学习首页查看）",
+               f"Synced to the {notes_name} folder · “{title}” (view it from Home)")
         )
         text_to_folder_panel(
             draft,
-            title if title != "未命名" else (_draft_title(draft) or "智能笔记"),
+            title if title != tr("未命名", "Untitled") else (_draft_title(draft) or tr("智能笔记", "Smart Note")),
             "note_folder",
-            hint="智能笔记",
-            caption="这份笔记已自动存入「笔记」文件夹；也可以另存到其他学习文件夹。",
+            hint=tr("智能笔记", "Smart Notes"),
+            caption=tr("这份笔记已自动存入「笔记」文件夹；也可以另存到其他学习文件夹。",
+                       "This note is already in the Notes folder; you can also save a copy elsewhere."),
         )
 
     if sources:
-        with st.expander("查看素材转录（AI 提取的原始内容）"):
+        with st.expander(tr("查看素材转录（AI 提取的原始内容）",
+                            "View material transcripts (raw AI extraction)")):
             for src in sources:
                 st.markdown(f"**{src['name']}**")
                 st.markdown(src["text"])
 
     st.markdown('<div class="fm-divider"></div>', unsafe_allow_html=True)
-    section_label("CHAT / 对笔记提要求")
+    section_label(tr("CHAT / 对笔记提要求", "CHAT / ASK FOR CHANGES"))
 
     for message in st.session_state.get("note_messages", []):
         role = message.get("role", "assistant")
@@ -364,12 +411,15 @@ def render() -> None:
 
     if not draft:
         st.caption(
-            "先上传素材并生成初稿；之后可以直接提要求，例如：按考试重点重排、"
-            "补充两道例题、压缩成一页复习提纲。"
+            tr("先上传素材并生成初稿；之后可以直接提要求，例如：按考试重点重排、"
+               "补充两道例题、压缩成一页复习提纲。",
+               "Upload materials and generate a draft first. Then ask for changes, e.g. "
+               "reorder by exam priorities, add two worked examples, or condense to one page.")
         )
 
     requirement = st.chat_input(
-        "提要求，例如：按章节整理、补充例题、压缩成复习提纲…",
+        tr("提要求，例如：按章节整理、补充例题、压缩成复习提纲…",
+           "Ask for changes: organize by chapter, add examples, condense…"),
         disabled=not ready,
     )
     if requirement:
@@ -378,4 +428,5 @@ def render() -> None:
         elif st.session_state.get("note_images"):
             _generate(requirement)
         else:
-            st.warning("先上传素材（PPT 截图 / 板书 / 手写草稿），再告诉我怎么整理。")
+            st.warning(tr("先上传素材（PPT 截图 / 板书 / 手写草稿），再告诉我怎么整理。",
+                          "Upload materials first, then tell me how to organize them."))

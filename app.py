@@ -33,6 +33,7 @@ from utils.storage import (
     mistake_stats,
 )
 from utils import auth
+from utils.i18n import is_en, tr
 from utils.ui import flash, show_flash
 
 import feynman_module
@@ -1597,7 +1598,7 @@ button[kind="primaryFormSubmit"]:hover,
 
 
 st.set_page_config(
-    page_title="FocusMate · AI 伴学",
+    page_title=f"FocusMate · {tr('AI 伴学', 'AI Study')}",
     page_icon=str(BASE_DIR / "favicon.png"),
     layout="centered",
     initial_sidebar_state="expanded",
@@ -1606,16 +1607,31 @@ st.set_page_config(
 st.markdown(CSS, unsafe_allow_html=True)
 
 
+NAV_LABELS_EN = {
+    NAV_HOME: "Home",
+    NAV_FOCUS: "Focus Guard",
+    NAV_MISTAKE: "Mistake Rebuild",
+    NAV_NOTES: "Smart Notes",
+    NAV_FEYNMAN: "Feynman Drill",
+    NAV_QA: "Free Q&A",
+}
+
+
 def _profile_markup() -> str:
-    name = str(st.session_state.get("fm_user_name") or "同学").strip() or "同学"
+    name = str(st.session_state.get("fm_user_name") or tr("同学", "there")).strip() or tr(
+        "同学", "there"
+    )
     active_days = {
         str(session.get("created_at", ""))[:10] for session in list_focus_sessions(limit=None)
     }
     active_days |= {str(item.get("created_at", ""))[:10] for item in list_mistakes()}
     active_days.discard("")
-    streak = f"坚持 {len(active_days)} 天" if active_days else "今天开始"
+    if active_days:
+        streak = tr(f"坚持 {len(active_days)} 天", f"{len(active_days)}-day streak")
+    else:
+        streak = tr("今天开始", "Start today")
     level = 1 + (mistake_stats()["total"] + focus_session_count()) // 5
-    initial = html.escape(name[:1] or "学")
+    initial = html.escape(name[:1] or tr("学", "S"))
     return f"""
     <div class="fm-profile">
       <div class="fm-avatar">{initial}</div>
@@ -1675,7 +1691,13 @@ def _sidebar() -> str:
         if pending in NAV_ITEMS:
             st.session_state["nav"] = pending
 
-        nav = st.radio("导航", NAV_ITEMS, key="nav", label_visibility="collapsed")
+        nav = st.radio(
+            tr("导航", "Navigation"),
+            NAV_ITEMS,
+            key="nav",
+            label_visibility="collapsed",
+            format_func=lambda item: NAV_LABELS_EN.get(item, item) if is_en() else item,
+        )
 
         stats = mistake_stats()
         blind_spots = len(list_blind_spots())
@@ -1686,10 +1708,10 @@ def _sidebar() -> str:
             f"""
             <div class="fm-side-card">
               <div class="fm-side-title">STUDY DATA</div>
-              <div class="fm-side-row"><span>错题总数</span><b>{stats['total']}</b></div>
-              <div class="fm-side-row"><span>今日待复习</span><b>{due_count()}</b></div>
-              <div class="fm-side-row"><span>盲区档案</span><b>{blind_spots}</b></div>
-              <div class="fm-side-row"><span>专注记录</span><b>{focus_session_count()}</b></div>
+              <div class="fm-side-row"><span>{tr("错题总数", "Mistakes")}</span><b>{stats['total']}</b></div>
+              <div class="fm-side-row"><span>{tr("今日待复习", "Due today")}</span><b>{due_count()}</b></div>
+              <div class="fm-side-row"><span>{tr("盲区档案", "Blind spots")}</span><b>{blind_spots}</b></div>
+              <div class="fm-side-row"><span>{tr("专注记录", "Focus sessions")}</span><b>{focus_session_count()}</b></div>
             </div>
             <div class="fm-side-card">
               <div class="fm-side-title">SYSTEM STATUS</div>
@@ -1711,7 +1733,7 @@ def _sidebar() -> str:
         )
 
         if st.button(
-            "退出登录",
+            tr("退出登录", "Log out"),
             icon=":material/logout:",
             use_container_width=True,
             key="fm_logout",
@@ -1719,8 +1741,10 @@ def _sidebar() -> str:
             auth.logout()
             st.rerun()
 
-        st.caption("数据按账号隔离，保存在本机 data/users/ 中。")
-        st.caption(f"{APP_NAME} v{VERSION} · 为专注而战")
+        st.caption(tr("数据按账号隔离，保存在本机 data/users/ 中。",
+                      "Data is isolated per account under local data/users/."))
+        st.caption(tr(f"{APP_NAME} v{VERSION} · 为专注而战",
+                      f"{APP_NAME} v{VERSION} · built for deep focus"))
     return nav
 
 
@@ -1739,12 +1763,14 @@ def main() -> None:
     if nav != NAV_FOCUS:
         ended = realtime_monitor.stop_if_running()
         if ended and ended.get("save_error"):
-            st.sidebar.error(f"时间线保存失败：{ended['save_error']}")
+            st.sidebar.error(tr(f"时间线保存失败：{ended['save_error']}",
+                                f"Failed to save timeline: {ended['save_error']}"))
         elif ended:
-            flash("实时监测已结束并自动保存 · 记录可在「专注防线」查看")
+            flash(tr("实时监测已结束并自动保存 · 记录可在「专注防线」查看",
+                     "Monitoring stopped and saved · view it in Focus Guard"))
     show_flash()
     if st.session_state.pop("_mobile_sync_toast", False):
-        st.toast("📱 检测到手机端新上传错题！")
+        st.toast(tr("📱 检测到手机端新上传错题！", "📱 New mistake uploaded from your phone!"))
 
     renderers = {
         NAV_HOME: home_module.render,

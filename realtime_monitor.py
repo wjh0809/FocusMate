@@ -197,8 +197,13 @@ def _get_cjk_font(size: int) -> Any:
         return font
 
 
-def _draw_alert(frame: Any, level: str) -> Any:
+def _draw_alert(frame: Any, level: str, english: bool = False) -> Any:
     """在画面顶部画出红色警示文字（中文用 PIL，无字体时回退英文）。"""
+    if english:
+        text = _ALERT_EN.get(level)
+        if not text:
+            return frame
+        return _draw_alert_cv(frame, text)
     text = _ALERT_TEXT.get(level)
     if not text:
         return frame
@@ -223,26 +228,32 @@ def _draw_alert(frame: Any, level: str) -> Any:
         except Exception:
             pass
 
-    fallback = _ALERT_EN.get(level, level)
+    return _draw_alert_cv(frame, _ALERT_EN.get(level, level))
+
+
+def _draw_alert_cv(frame: Any, text: str) -> Any:
+    height, width = frame.shape[:2]
     scale = max(0.8, width / 640.0)
     thickness = max(2, int(round(scale * 2)))
     (text_w, text_h), _ = cv2.getTextSize(
-        fallback, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness
+        text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness
     )
     x = max(8, (width - text_w) // 2)
     y = max(text_h + 14, int(height * 0.16))
     cv2.putText(
-        frame, fallback, (x, y), cv2.FONT_HERSHEY_SIMPLEX,
+        frame, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX,
         scale, (0, 0, 0), thickness + 3, cv2.LINE_AA,
     )
     cv2.putText(
-        frame, fallback, (x, y), cv2.FONT_HERSHEY_SIMPLEX,
+        frame, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX,
         scale, (0, 0, 255), thickness, cv2.LINE_AA,
     )
     return frame
 
 
-def annotate_live(base: Any, elapsed: float, score: int, level: str) -> Any:
+def annotate_live(
+    base: Any, elapsed: float, score: int, level: str, alerts_en: bool = False
+) -> Any:
     """画边框、录制时间、专注分与走神红字提示，返回新画面。"""
     frame = base.copy()
     height, width = frame.shape[:2]
@@ -266,7 +277,7 @@ def annotate_live(base: Any, elapsed: float, score: int, level: str) -> Any:
             frame, focus, (12, height - 14), cv2.FONT_HERSHEY_SIMPLEX,
             0.62, ink, thickness, cv2.LINE_AA
         )
-    return _draw_alert(frame, level)
+    return _draw_alert(frame, level, english=alerts_en)
 
 
 class LiveMonitor:

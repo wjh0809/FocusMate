@@ -10,6 +10,8 @@ from typing import Any, Iterable, Sequence
 
 import streamlit as st
 
+from utils.i18n import is_en, tr
+
 
 def page_header(
     icon: str, title: str, subtitle: str, eyebrow: str, meta: str = ""
@@ -47,10 +49,14 @@ def chip(text: str, tone: str = "ok") -> str:
 def api_missing_notice(*env_names: str) -> bool:
     missing = [name for name in env_names if not os.environ.get(name, "").strip()]
     if missing:
+        names = ", ".join(missing) if is_en() else "、".join(missing)
         st.warning(
-            "未检测到 API Key：**"
-            + "、".join(missing)
-            + "**。请把 `.env.example` 复制为 `.env` 并填写后重启应用。",
+            tr(
+                f"未检测到 API Key：**{names}**。"
+                "请把 `.env.example` 复制为 `.env` 并填写后重启应用。",
+                f"API key missing: **{names}**. "
+                "Copy `.env.example` to `.env`, fill it in and restart the app.",
+            ),
             icon=":material/key:",
         )
         return True
@@ -73,7 +79,7 @@ def stream_markdown(chunks: Iterable[str], placeholder: Any | None = None) -> st
         raise
 
     text = "".join(parts).strip()
-    box.markdown(text if text else "> 模型没有返回内容。")
+    box.markdown(text if text else tr("> 模型没有返回内容。", "> The model returned nothing."))
     return text
 
 
@@ -104,23 +110,24 @@ def pdf_download(markdown_text: str, filename_stem: str, title: str, key: str = 
     download_key = f"fm_pdf_dl_{digest}_{key}"
 
     left, right = st.columns([1, 1])
-    if left.button("生成 PDF", key=generate_key, use_container_width=True):
+    if left.button(tr("生成 PDF", "Generate PDF"), key=generate_key, use_container_width=True):
         try:
-            with st.spinner("正在排版 PDF（内置中文字体）…"):
+            with st.spinner(tr("正在排版 PDF（内置中文字体）…",
+                               "Typesetting PDF (bundled CJK fonts)…")):
                 path = markdown_to_pdf(markdown_text, title=title)
             st.session_state[state_key] = str(path)
         except Exception as exc:
-            st.error(f"PDF 生成失败：{exc}")
+            st.error(tr(f"PDF 生成失败：{exc}", f"PDF generation failed: {exc}"))
 
     path_str = st.session_state.get(state_key)
     if not path_str:
-        right.caption("先点左侧生成，再下载。")
+        right.caption(tr("先点左侧生成，再下载。", "Generate on the left, then download."))
         return
 
     path = Path(path_str)
     if path.is_file():
         right.download_button(
-            "下载 PDF",
+            tr("下载 PDF", "Download PDF"),
             data=path.read_bytes(),
             file_name=f"{filename_stem}.pdf",
             mime="application/pdf",
@@ -128,7 +135,7 @@ def pdf_download(markdown_text: str, filename_stem: str, title: str, key: str = 
             use_container_width=True,
         )
     else:
-        right.caption("PDF 已过期，请重新生成。")
+        right.caption(tr("PDF 已过期，请重新生成。", "PDF expired — generate it again."))
 
 
 def chat_to_folder_panel(
@@ -148,7 +155,8 @@ def chat_to_folder_panel(
         title,
         key_prefix,
         hint=hint,
-        empty_hint="还没有对话内容，聊几轮再来保存。",
+        empty_hint=tr("还没有对话内容，聊几轮再来保存。",
+                      "No conversation yet — chat a few rounds first."),
     )
 
 
@@ -157,13 +165,20 @@ def text_to_folder_panel(
     title: str,
     key_prefix: str,
     hint: str = "",
-    empty_hint: str = "还没有可保存的内容。",
-    caption: str = "保存是可选操作，不点不会写入任何位置。",
+    empty_hint: str | None = None,
+    caption: str | None = None,
 ) -> None:
     """把一段 Markdown 内容按需存入学习文件夹（新建 / 已有，笔记 / .md 文件）。"""
     from utils import folders
 
-    with st.expander(":material/folder_open: 存入学习文件夹", expanded=False):
+    if empty_hint is None:
+        empty_hint = tr("还没有可保存的内容。", "Nothing to save yet.")
+    if caption is None:
+        caption = tr("保存是可选操作，不点不会写入任何位置。",
+                     "Saving is optional; nothing is written unless you click.")
+
+    with st.expander(tr(":material/folder_open: 存入学习文件夹",
+                        ":material/folder_open: Save to study folder"), expanded=False):
         if not (markdown_text or "").strip():
             st.caption(empty_hint)
             return
@@ -171,49 +186,52 @@ def text_to_folder_panel(
         existing = folders.list_folders()
         st.caption(caption)
 
-        targets = ["新建文件夹"]
-        if existing:
-            targets.append("选择已有文件夹")
+        new_target = tr("新建文件夹", "New folder")
+        existing_target = tr("选择已有文件夹", "Choose existing folder")
         target = st.radio(
-            "保存位置",
-            targets,
+            tr("保存位置", "Save location"),
+            ["new", "existing"] if existing else ["new"],
+            format_func=lambda value: new_target if value == "new" else existing_target,
             horizontal=True,
             key=f"{key_prefix}_target",
         )
 
         folder_id = ""
         new_name = ""
-        if target == "选择已有文件夹":
-            name_by_id = {f["id"]: f.get("name", "未命名文件夹") for f in existing}
+        if target == "existing":
+            name_by_id = {f["id"]: f.get("name", tr("未命名文件夹", "Untitled folder")) for f in existing}
             folder_id = st.selectbox(
-                "选择文件夹",
+                tr("选择文件夹", "Choose folder"),
                 list(name_by_id),
                 format_func=lambda fid: name_by_id.get(fid, fid),
                 key=f"{key_prefix}_folder",
             )
         else:
             new_name = st.text_input(
-                "新文件夹名称",
+                tr("新文件夹名称", "New folder name"),
                 value=(hint or title)[:30],
                 key=f"{key_prefix}_new_name_{abs(hash(title)) % 100000}",
             )
 
+        note_format = tr("存为一篇笔记", "Save as a note")
+        file_format = tr("生成 Markdown 文件", "Save as a Markdown file")
         fmt = st.radio(
-            "保存形式",
-            ["存为一篇笔记", "生成 Markdown 文件"],
+            tr("保存形式", "Save as"),
+            ["note", "file"],
+            format_func=lambda value: note_format if value == "note" else file_format,
             horizontal=True,
             key=f"{key_prefix}_format",
         )
 
         if st.button(
-            "存入文件夹",
+            tr("存入文件夹", "Save to folder"),
             type="primary",
             use_container_width=True,
             key=f"{key_prefix}_save",
         ):
-            if target == "新建文件夹":
+            if target == "new":
                 if not (new_name or "").strip():
-                    st.warning("先给新文件夹起个名字。")
+                    st.warning(tr("先给新文件夹起个名字。", "Name the new folder first."))
                     return
                 folder = folders.create_folder(new_name)
                 folder_id = folder["id"]
@@ -222,10 +240,11 @@ def text_to_folder_panel(
                 folder = folders.get_folder(folder_id)
                 folder_name = (folder or {}).get("name", "")
                 if folder is None:
-                    st.error("目标文件夹不存在，可能已被删除。")
+                    st.error(tr("目标文件夹不存在，可能已被删除。",
+                                "That folder no longer exists."))
                     return
 
-            if fmt == "生成 Markdown 文件":
+            if fmt == file_format:
                 slug = (hint or title).replace(" ", "_")[:40]
                 filename = f"{slug}_{datetime.now():%Y%m%d_%H%M}.md"
                 item = folders.add_file(folder_id, filename, markdown_text.encode("utf-8"))
@@ -233,21 +252,25 @@ def text_to_folder_panel(
                 item = folders.add_note(folder_id, title, markdown_text)
 
             if not item:
-                st.error("保存失败，请检查文件夹状态后重试。")
+                st.error(tr("保存失败，请检查文件夹状态后重试。",
+                            "Save failed — check the folder and try again."))
                 return
-            flash(f"已存入文件夹「{folder_name}」")
+            flash(tr(f"已存入文件夹「{folder_name}」", f"Saved to folder “{folder_name}”"))
             st.rerun()
 
 
 def conversation_to_markdown(
-    messages: Sequence[dict[str, Any]], title: str = "对话记录"
+    messages: Sequence[dict[str, Any]], title: str | None = None
 ) -> str:
-    parts = [f"# {title}", "", f"导出时间：{datetime.now():%Y-%m-%d %H:%M}", ""]
+    if title is None:
+        title = tr("对话记录", "Conversation")
+    parts = [f"# {title}", "", tr(f"导出时间：{datetime.now():%Y-%m-%d %H:%M}",
+                                  f"Exported: {datetime.now():%Y-%m-%d %H:%M}"), ""]
     for message in messages:
         role = message.get("role")
         if role == "system":
             continue
-        who = "我" if role == "user" else "FocusMate"
+        who = tr("我", "Me") if role == "user" else "FocusMate"
         content = str(message.get("content", "")).strip()
         if not content:
             continue
